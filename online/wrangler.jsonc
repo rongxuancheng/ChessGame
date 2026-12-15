@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chess-room-server",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-15",
+  "assets": { "directory": "../web", "binding": "ASSETS" },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "ChessRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChessRoom"] }]
+}

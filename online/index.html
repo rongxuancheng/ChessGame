@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#17231f" />
+    <title>云端棋局 · 国际象棋</title>
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="云端棋局首页"><span class="brand-mark">♞</span><span>云端棋局</span></a>
+        <span class="top-note">实时联机 · 免费部署</span>
+      </header>
+
+      <section id="lobby" class="lobby panel">
+        <div class="intro">
+          <span class="eyebrow">ONLINE CHESS</span>
+          <h1>把棋盘带到<br /><em>两个人之间。</em></h1>
+          <p>创建一间私人棋室，把房间码分享给对手。棋步由服务端核验并实时同步。</p>
+        </div>
+        <div class="join-card">
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-tab="create" role="tab">创建棋室</button>
+            <button class="tab" data-tab="join" role="tab">加入棋室</button>
+          </div>
+          <div id="create-pane" class="tab-pane">
+            <label for="create-name">你的昵称</label>
+            <input id="create-name" maxlength="18" placeholder="例如：Knight" value="白方" />
+            <button id="create-button" class="primary full">创建新棋室 <span>↗</span></button>
+            <small>系统会随机生成 6 位房间码</small>
+          </div>
+          <div id="join-pane" class="tab-pane hidden">
+            <label for="room-input">房间码</label>
+            <input id="room-input" maxlength="6" placeholder="输入 6 位房间码" autocomplete="off" />
+            <label for="join-name">你的昵称</label>
+            <input id="join-name" maxlength="18" placeholder="例如：Rook" value="黑方" />
+            <button id="join-button" class="primary full">加入棋室 <span>↗</span></button>
+            <small id="lobby-error" class="error"></small>
+          </div>
+        </div>
+      </section>
+
+      <section id="game" class="game-layout hidden">
+        <div class="board-column">
+          <div class="player-strip opponent"><span class="avatar">♟</span><div><strong id="opponent-name">等待对手</strong><small id="opponent-state">分享房间码邀请对手</small></div><span id="opponent-turn" class="turn-dot"></span></div>
+          <div class="board-frame"><div id="board" class="board" role="grid" aria-label="国际象棋棋盘"></div></div>
+          <div class="player-strip self"><span class="avatar">♙</span><div><strong id="self-name">玩家</strong><small id="self-state">正在连接</small></div><span id="self-turn" class="turn-dot"></span></div>
+        </div>
+        <aside class="sidebar panel">
+          <div class="room-heading"><div><span class="eyebrow">ROOM CODE</span><div class="room-code" id="room-code">------</div></div><button id="copy-button" class="icon-button" title="复制邀请链接" aria-label="复制邀请链接">▢</button></div>
+          <div class="invite-note" id="invite-note">把房间码或邀请链接发给对手</div>
+          <div class="status-card"><span id="status-indicator" class="status-indicator"></span><div><strong id="game-status">等待对手加入</strong><small id="turn-status">白方先行</small></div></div>
+          <div class="moves-heading"><span>对局记录</span><span id="move-count">0 步</span></div>
+          <div id="move-list" class="move-list"><div class="empty-moves">棋局开始后，走棋记录会显示在这里。</div></div>
+          <div class="sidebar-actions"><button id="flip-button" class="secondary">翻转棋盘</button><button id="leave-button" class="secondary">离开棋室</button></div>
+          <p class="privacy-note">房间码是临时邀请凭据，请只分享给你想邀请的人。</p>
+        </aside>
+      </section>
+      <div id="toast" class="toast" role="status"></div>
+      <footer>Cloudflare Workers · Durable Objects <span>·</span> 棋步由服务端验证</footer>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

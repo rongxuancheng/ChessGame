@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5ef">
+  <meta name="description" content="一款轻巧、免费的 Windows 双人国际象棋。无需账号，在同一台电脑上享受完整标准规则对局。">
+  <title>方格之间 — 一起下一盘棋</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Noto+Serif+SC:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav wrap">
+    <a class="brand" href="#top" aria-label="方格之间首页"><span class="brand-mark">♞</span><span>方格之间<span class="brand-dot">.</span></span></a>
+    <nav aria-label="主导航"><a href="#features">游戏特点</a><a href="#how">怎么玩</a><a class="nav-cta" href="#download">免费下载 <span>↗</span></a></nav>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="live-dot"></span> 免费 · 离线可玩 · Windows</div>
+        <h1>把一盘好棋，<br>留给<span class="serif-italic">身边的人。</span></h1>
+        <p class="hero-text">打开电脑，坐到棋盘两边。没有账号，没有广告，只有你们和下一步。</p>
+        <div class="hero-actions"><a class="button button-dark" href="#download">下载 Windows 版 <span>↓</span></a><a class="text-link" href="#features">看看有什么 <span>↘</span></a></div>
+        <div class="hero-note"><span class="avatars"><i>♙</i><i>♟</i></span><span>同一台电脑，两位玩家<br><b>从第一步开始，一起思考</b></span></div>
+      </div>
+      <div class="board-stage" aria-label="国际象棋棋盘预览">
+        <div class="board-shadow"></div><div class="board-frame"><div class="board" id="board" aria-hidden="true"></div></div>
+        <span class="board-label label-top">01 / THE OPENING</span><span class="board-label label-bottom">白方行棋 <span>●</span></span>
+        <span class="orbit orbit-one">♘</span><span class="orbit orbit-two">♗</span>
+      </div>
+    </section>
+
+    <div class="ticker" aria-hidden="true"><div>一盘棋的时间&nbsp; ✳ &nbsp;刚刚好&nbsp; ✳ &nbsp;一盘棋的时间&nbsp; ✳ &nbsp;刚刚好&nbsp; ✳ &nbsp;一盘棋的时间&nbsp; ✳ &nbsp;刚刚好&nbsp; ✳ &nbsp;</div></div>
+
+    <section class="features wrap" id="features">
+      <div class="section-heading"><div><div class="eyebrow">为面对面的对局而做</div><h2>规则完整，<br><span>心思简单。</span></h2></div><p>熟悉的棋盘，舒服的节奏。把工具收起来，让注意力回到棋局和对手。</p></div>
+      <div class="feature-grid">
+        <article class="feature-card feature-large"><span class="feature-index">01 — 规则</span><div class="mini-pieces">♚ <span>♟</span> ♕</div><h3>标准规则，<br>一项也不少</h3><p>王车易位、吃过路兵、兵升变、将军与和棋判定。每一步都按规则来。</p><span class="card-corner">♔</span></article>
+        <article class="feature-card"><span class="feature-index">02 — 一起</span><div class="feature-illustration people"><span>♙</span><span>↔</span><span>♟</span></div><h3>两个人，<br>同一块屏幕</h3><p>白黑双方轮流行棋。翻转棋盘，换边继续。</p></article>
+        <article class="feature-card"><span class="feature-index">03 — 专注</span><div class="feature-illustration clock-art"><span>10</span><i></i><small>:</small><span>00</span></div><h3>棋钟与复盘，<br>节奏由你</h3><p>选择计时方式，回看走棋记录；也可以不计时，慢慢想。</p></article>
+        <article class="feature-card feature-wide"><div><span class="feature-index">04 — 安心</span><h3>不连网，也能开始</h3><p>无需注册或登录。下载后在本机运行，随时开一局。</p></div><div class="privacy-stamp"><span>OFFLINE</span><b>◉</b><span>JUST PLAY</span></div></article>
+      </div>
+    </section>
+
+    <section class="how-section" id="how"><div class="wrap how-inner"><div class="how-copy"><div class="eyebrow">三步，落下第一子</div><h2>不用准备太多。</h2><p>下载、打开、找到对手。下一步，就轮到你了。</p><a class="text-link" href="#download">马上开始 <span>↗</span></a></div><div class="steps"><article><b>01</b><span class="step-icon">↓</span><div><h3>下载游戏</h3><p>获取 Windows 版压缩包。</p></div></article><article><b>02</b><span class="step-icon">▣</span><div><h3>解压并打开</h3><p>解压后运行 ChessGame.exe。</p></div></article><article><b>03</b><span class="step-icon">♟</span><div><h3>两人开始对弈</h3><p>选择棋钟，白方先行。</p></div></article></div></div></section>
+
+    <section class="download wrap" id="download"><div class="download-card"><div class="download-copy"><div class="eyebrow"><span class="live-dot"></span> 现在就开始</div><h2>下一步，<br><span>由你决定。</span></h2><p>免费获取 Windows 桌面版。支持 Windows 10 / 11。需安装 .NET 10 Desktop Runtime。</p><a class="button button-light" href="downloads/ChessGame-Windows.zip" download>下载游戏 <span>↓</span></a><div class="download-meta"><span>Windows x64</span><span>·</span><span>免费</span><span>·</span><span>ZIP 压缩包</span></div></div><div class="download-art"><div class="art-ring"></div><div class="art-board"><span>♜</span><span>♞</span><span>♝</span><span>♛</span><span>♚</span><span>♝</span><span>♞</span><span>♜</span><span>♟</span><span>♟</span><span>♟</span><span>♟</span><span>♟</span><span>♟</span><span>♟</span><span>♟</span></div><span class="art-caption">YOUR MOVE&nbsp; ↗</span></div></div></section>
+  </main>
+  <footer class="footer wrap"><a class="brand" href="#top"><span class="brand-mark">♞</span><span>方格之间<span class="brand-dot">.</span></span></a><span>留一点时间，下一盘棋。</span><span>© <span id="year"></span> 方格之间</span></footer>
+  <script src="script.js"></script>
+</body>
+</html>

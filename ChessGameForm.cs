@@ -1,0 +1,1084 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Diagnostics;
+
+namespace ChessGame;
+
+internal sealed class ChessGameForm : Form
+{
+    private static readonly Color WindowColor = Color.FromArgb(24, 31, 38);
+    private static readonly Color PanelColor = Color.FromArgb(34, 43, 51);
+    private static readonly Color TextColor = Color.FromArgb(241, 239, 230);
+    private static readonly Color MutedColor = Color.FromArgb(163, 174, 177);
+    private static readonly Color LightSquare = Color.FromArgb(235, 228, 207);
+    private static readonly Color DarkSquare = Color.FromArgb(104, 139, 119);
+    private static readonly Color SelectedSquare = Color.FromArgb(224, 182, 83);
+    private static readonly Color TargetSquare = Color.FromArgb(162, 190, 137);
+
+    private readonly ChessEngine _engine = new();
+    private readonly ChessSquareButton[,] _squares = new ChessSquareButton[8, 8];
+    private readonly List<PlayedMove> _playedMoves = [];
+    private readonly Label _turnLabel = new();
+    private readonly Label _statusLabel = new();
+    private readonly Label _sideBadge = new();
+    private readonly Label _moveCountLabel = new();
+    private readonly Label _titleLabel = new();
+    private readonly Label _subtitleLabel = new();
+    private readonly Label _historyTitleLabel = new();
+    private readonly Label _whiteClockTitle = new();
+    private readonly Label _blackClockTitle = new();
+    private readonly Label _whiteClockLabel = new();
+    private readonly Label _blackClockLabel = new();
+    private readonly Label _reviewPositionLabel = new();
+    private readonly Label _timeControlHint = new();
+    private readonly Label _timeControlLabel = new();
+    private readonly Label _footerLabel = new();
+    private readonly ListBox _moveList = new();
+    private readonly Button _newGameButton = new();
+    private readonly Button _undoButton = new();
+    private readonly Button _flipButton = new();
+    private readonly Button _resignButton = new();
+    private readonly Button _reviewButton = new();
+    private readonly Button _reviewStartButton = new();
+    private readonly Button _reviewPreviousButton = new();
+    private readonly Button _reviewNextButton = new();
+    private readonly Button _reviewEndButton = new();
+    private readonly ComboBox _languageSelector = new();
+    private readonly ComboBox _timeControlSelector = new();
+    private readonly TrackBar _reviewSeek = new();
+    private readonly System.Windows.Forms.Timer _clockTimer = new() { Interval = 100 };
+    private readonly Stopwatch _turnClock = new();
+    private readonly ToolTip _toolTip = new();
+    private Panel? _whiteClockCard;
+    private Panel? _blackClockCard;
+    private Square? _selectedSquare;
+    private HashSet<Square> _legalTargets = [];
+    private ChessMove? _lastMove;
+    private bool _isFlipped;
+    private Side? _resignedSide;
+    private Side? _timeoutWinner;
+    private bool _timeoutIsDraw;
+    private bool _isEnglish;
+    private bool _isReviewing;
+    private bool _syncingReviewControls;
+    private ChessEngine? _reviewEngine;
+    private int _reviewPly;
+    private int _incrementSeconds;
+    private TimeSpan _whiteRemaining;
+    private TimeSpan _blackRemaining;
+    private TimeControlPreset _activeTimeControl = new("10+0", 10, 0);
+
+    public ChessGameForm()
+    {
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(1020, 740);
+        Size = new Size(1240, 850);
+        BackColor = WindowColor;
+        ForeColor = TextColor;
+        Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
+
+        BuildLayout();
+        _clockTimer.Tick += (_, _) => TickClock();
+        FormClosed += (_, _) => { _clockTimer.Stop(); _turnClock.Stop(); };
+        _timeControlSelector.SelectedIndex = 1;
+        ApplyLanguage();
+        StartNewGame();
+    }
+
+    private string T(string key) => UiLocalization.Get(key, _isEnglish);
+
+    private void ApplyLanguage()
+    {
+        Text = T("WindowTitle");
+        _titleLabel.Text = T("Title");
+        _subtitleLabel.Text = T("Subtitle");
+        _timeControlLabel.Text = T("TimeControl");
+        _historyTitleLabel.Text = T("History");
+        _newGameButton.Text = T("NewGame");
+        _undoButton.Text = T("Undo");
+        _flipButton.Text = T("FlipBoard");
+        _resignButton.Text = T("Resign");
+        _reviewButton.Text = T(_isReviewing ? "ExitReview" : "Review");
+        _whiteClockTitle.Text = T("White");
+        _blackClockTitle.Text = T("Black");
+        _footerLabel.Text = T("Hint");
+        _toolTip.SetToolTip(_languageSelector, T("Language"));
+        _toolTip.SetToolTip(_timeControlSelector, T("NextGame"));
+        _reviewStartButton.AccessibleName = T("ReviewStart");
+        _reviewPreviousButton.AccessibleName = T("ReviewPrevious");
+        _reviewNextButton.AccessibleName = T("ReviewNext");
+        _reviewEndButton.AccessibleName = T("ReviewEnd");
+        _toolTip.SetToolTip(_reviewStartButton, T("ReviewStart"));
+        _toolTip.SetToolTip(_reviewPreviousButton, T("ReviewPrevious"));
+        _toolTip.SetToolTip(_reviewNextButton, T("ReviewNext"));
+        _toolTip.SetToolTip(_reviewEndButton, T("ReviewEnd"));
+        UpdateTimeControlHint();
+        RefreshGame();
+    }
+
+    private void UpdateTimeControlHint()
+    {
+        string preset = _timeControlSelector.SelectedItem is TimeControlPreset selected
+            ? selected.Label
+            : _activeTimeControl.Label;
+        _timeControlHint.Text = $"{preset} · {T("NextGame")}";
+    }
+
+    private Panel CreateClockCard(Label title, Label clock, bool isWhite)
+    {
+        Panel card = new()
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(39, 48, 55),
+            Margin = new Padding(isWhite ? 0 : 4, 0, isWhite ? 4 : 0, 0),
+            Padding = new Padding(10, 8, 8, 6)
+        };
+        title.AutoSize = true;
+        title.ForeColor = MutedColor;
+        title.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        title.Location = new Point(10, 7);
+        clock.AutoSize = true;
+        clock.ForeColor = TextColor;
+        clock.Font = new Font("Consolas", 18F, FontStyle.Bold);
+        clock.Location = new Point(9, 29);
+        card.Controls.Add(title);
+        card.Controls.Add(clock);
+        if (isWhite) _whiteClockCard = card; else _blackClockCard = card;
+        return card;
+    }
+
+    private void ConfigureReplayButton(Button button, string glyph, string key)
+    {
+        button.Text = glyph;
+        button.Dock = DockStyle.Fill;
+        button.Margin = new Padding(0);
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.BackColor = Color.FromArgb(48, 59, 67);
+        button.ForeColor = TextColor;
+        button.Font = new Font("Segoe UI Symbol", 9F, FontStyle.Bold);
+        button.Cursor = Cursors.Hand;
+        button.AccessibleName = T(key);
+        _toolTip.SetToolTip(button, T(key));
+    }
+
+    private void BuildLayout()
+    {
+        TableLayoutPanel root = new()
+        {
+            Dock = DockStyle.Fill,
+            BackColor = WindowColor,
+            Padding = new Padding(26, 20, 26, 20),
+            ColumnCount = 2,
+            RowCount = 2
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(root);
+
+        Panel header = new() { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 16) };
+        _titleLabel.AutoSize = true;
+        _titleLabel.Font = new Font("Microsoft YaHei UI", 23F, FontStyle.Bold);
+        _titleLabel.ForeColor = TextColor;
+        _titleLabel.Location = new Point(0, 0);
+        _subtitleLabel.AutoSize = true;
+        _subtitleLabel.Font = new Font("Microsoft YaHei UI", 10F);
+        _subtitleLabel.ForeColor = MutedColor;
+        _subtitleLabel.Location = new Point(3, 48);
+        _languageSelector.DropDownStyle = ComboBoxStyle.DropDownList;
+        _languageSelector.Items.AddRange(["简体中文", "English"]);
+        _languageSelector.SelectedIndex = 0;
+        _languageSelector.Width = 128;
+        _languageSelector.Font = new Font("Microsoft YaHei UI", 9F);
+        _languageSelector.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _languageSelector.Location = new Point(header.ClientSize.Width - _languageSelector.Width, 18);
+        _languageSelector.SelectedIndexChanged += (_, _) =>
+        {
+            _isEnglish = _languageSelector.SelectedIndex == 1;
+            ApplyLanguage();
+        };
+        header.Resize += (_, _) => _languageSelector.Location = new Point(header.ClientSize.Width - _languageSelector.Width, 18);
+        header.Controls.Add(_titleLabel);
+        header.Controls.Add(_subtitleLabel);
+        header.Controls.Add(_languageSelector);
+        root.Controls.Add(header, 0, 0);
+        root.SetColumnSpan(header, 2);
+
+        Panel boardHost = new() { Dock = DockStyle.Fill, BackColor = WindowColor, Padding = new Padding(0, 0, 26, 0) };
+        AspectBoard board = new() { Dock = DockStyle.Fill, BackColor = WindowColor, Padding = new Padding(5) };
+        TableLayoutPanel boardGrid = new()
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(55, 45, 37),
+            Padding = new Padding(1),
+            Margin = new Padding(0),
+            ColumnCount = 8,
+            RowCount = 8,
+            CellBorderStyle = TableLayoutPanelCellBorderStyle.None
+        };
+        for (int i = 0; i < 8; i++)
+        {
+            boardGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12.5F));
+            boardGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 12.5F));
+        }
+        for (int displayRow = 0; displayRow < 8; displayRow++)
+        {
+            for (int displayColumn = 0; displayColumn < 8; displayColumn++)
+            {
+                int buttonRow = displayRow;
+                int buttonColumn = displayColumn;
+                ChessSquareButton squareButton = new()
+                {
+                    Dock = DockStyle.Fill,
+                    Margin = new Padding(0),
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = ((displayRow + displayColumn) % 2 == 0) ? LightSquare : DarkSquare,
+                    UseVisualStyleBackColor = false,
+                    TabStop = false,
+                    Font = new Font("Segoe UI Symbol", 40F, FontStyle.Regular, GraphicsUnit.Point)
+                };
+                squareButton.FlatAppearance.BorderSize = 0;
+                squareButton.Click += (_, _) => OnSquareClicked(GetActualSquare(buttonRow, buttonColumn));
+                _squares[displayRow, displayColumn] = squareButton;
+                boardGrid.Controls.Add(squareButton, displayColumn, displayRow);
+            }
+        }
+        board.Controls.Add(boardGrid);
+        boardHost.Controls.Add(board);
+        root.Controls.Add(boardHost, 0, 1);
+
+        TableLayoutPanel sidePanel = new()
+        {
+            Dock = DockStyle.Fill,
+            BackColor = WindowColor,
+            Padding = new Padding(4, 0, 0, 0),
+            ColumnCount = 1,
+            RowCount = 7
+        };
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        root.Controls.Add(sidePanel, 1, 1);
+
+        Panel turnCard = new()
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            Padding = new Padding(16, 12, 16, 8),
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        _turnLabel.AutoSize = true;
+        _turnLabel.Font = new Font("Microsoft YaHei UI", 16F, FontStyle.Bold);
+        _turnLabel.ForeColor = TextColor;
+        _turnLabel.Location = new Point(16, 13);
+        _statusLabel.AutoSize = true;
+        _statusLabel.Font = new Font("Microsoft YaHei UI", 9.5F);
+        _statusLabel.ForeColor = MutedColor;
+        _statusLabel.Location = new Point(18, 53);
+        _sideBadge.AutoSize = true;
+        _sideBadge.TextAlign = ContentAlignment.MiddleCenter;
+        _sideBadge.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        _sideBadge.Padding = new Padding(8, 5, 8, 5);
+        _sideBadge.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _sideBadge.Location = new Point(turnCard.Width - 70, 17);
+        turnCard.Resize += (_, _) => _sideBadge.Location = new Point(turnCard.ClientSize.Width - _sideBadge.Width - 14, 16);
+        turnCard.Controls.Add(_turnLabel);
+        turnCard.Controls.Add(_statusLabel);
+        turnCard.Controls.Add(_sideBadge);
+        sidePanel.Controls.Add(turnCard, 0, 0);
+
+        TableLayoutPanel clockPanel = new()
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = WindowColor,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        clockPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        clockPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        Panel whiteClockCard = CreateClockCard(_whiteClockTitle, _whiteClockLabel, true);
+        Panel blackClockCard = CreateClockCard(_blackClockTitle, _blackClockLabel, false);
+        clockPanel.Controls.Add(whiteClockCard, 0, 0);
+        clockPanel.Controls.Add(blackClockCard, 1, 0);
+        sidePanel.Controls.Add(clockPanel, 0, 1);
+
+        FlowLayoutPanel timeControlRow = new()
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = WindowColor,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        _timeControlLabel.AutoSize = false;
+        _timeControlLabel.Width = 50;
+        _timeControlLabel.Height = 34;
+        _timeControlLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _timeControlLabel.ForeColor = MutedColor;
+        _timeControlLabel.Font = new Font("Microsoft YaHei UI", 9F);
+        _timeControlSelector.DropDownStyle = ComboBoxStyle.DropDownList;
+        _timeControlSelector.Width = 100;
+        _timeControlSelector.Font = new Font("Microsoft YaHei UI", 9F);
+        _timeControlSelector.Items.AddRange([
+            new TimeControlPreset("5+0", 5, 0),
+            new TimeControlPreset("10+0", 10, 0),
+            new TimeControlPreset("10+5", 10, 5),
+            new TimeControlPreset("15+10", 15, 10)
+        ]);
+        _timeControlSelector.SelectedIndexChanged += (_, _) => UpdateTimeControlHint();
+        _timeControlHint.AutoSize = false;
+        _timeControlHint.Width = 100;
+        _timeControlHint.Height = 34;
+        _timeControlHint.TextAlign = ContentAlignment.MiddleLeft;
+        _timeControlHint.ForeColor = MutedColor;
+        _timeControlHint.Font = new Font("Microsoft YaHei UI", 8.2F);
+        timeControlRow.Controls.Add(_timeControlLabel);
+        timeControlRow.Controls.Add(_timeControlSelector);
+        timeControlRow.Controls.Add(_timeControlHint);
+        sidePanel.Controls.Add(timeControlRow, 0, 2);
+
+        FlowLayoutPanel primaryActions = new()
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = WindowColor,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        StyleActionButton(_newGameButton, Color.FromArgb(190, 146, 73), TextColor);
+        _newGameButton.Click += (_, _) => StartNewGame();
+        StyleActionButton(_undoButton, PanelColor, TextColor);
+        _undoButton.Click += (_, _) => UndoMove();
+        primaryActions.Controls.Add(_newGameButton);
+        primaryActions.Controls.Add(_undoButton);
+        sidePanel.Controls.Add(primaryActions, 0, 3);
+
+        FlowLayoutPanel secondaryActions = new()
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = WindowColor,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        StyleActionButton(_flipButton, PanelColor, TextColor);
+        _flipButton.Click += (_, _) => { _isFlipped = !_isFlipped; RefreshBoard(); };
+        StyleActionButton(_resignButton, PanelColor, Color.FromArgb(238, 148, 135));
+        _resignButton.Click += (_, _) => Resign();
+        secondaryActions.Controls.Add(_flipButton);
+        secondaryActions.Controls.Add(_resignButton);
+        sidePanel.Controls.Add(secondaryActions, 0, 4);
+
+        Panel historyPanel = new() { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(14), Margin = new Padding(0, 0, 0, 8) };
+        TableLayoutPanel historyLayout = new() { Dock = DockStyle.Fill, BackColor = PanelColor, ColumnCount = 1, RowCount = 3 };
+        historyLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        historyLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        historyLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        Panel historyHeader = new() { Dock = DockStyle.Fill, BackColor = PanelColor };
+        _historyTitleLabel.AutoSize = true;
+        _historyTitleLabel.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
+        _historyTitleLabel.ForeColor = TextColor;
+        _historyTitleLabel.Location = new Point(0, 2);
+        _moveCountLabel.AutoSize = true;
+        _moveCountLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _moveCountLabel.TextAlign = ContentAlignment.MiddleRight;
+        _moveCountLabel.Font = new Font("Microsoft YaHei UI", 9F);
+        _moveCountLabel.ForeColor = MutedColor;
+        _reviewButton.Width = 92;
+        _reviewButton.Height = 28;
+        _reviewButton.FlatStyle = FlatStyle.Flat;
+        _reviewButton.FlatAppearance.BorderSize = 0;
+        _reviewButton.BackColor = Color.FromArgb(51, 66, 61);
+        _reviewButton.ForeColor = Color.FromArgb(197, 217, 193);
+        _reviewButton.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        _reviewButton.Cursor = Cursors.Hand;
+        _reviewButton.Click += (_, _) => SetReviewMode(!_isReviewing);
+        historyHeader.Controls.Add(_historyTitleLabel);
+        historyHeader.Controls.Add(_moveCountLabel);
+        historyHeader.Controls.Add(_reviewButton);
+        historyHeader.Resize += (_, _) =>
+        {
+            _reviewButton.Location = new Point(historyHeader.ClientSize.Width - _reviewButton.Width, 0);
+            _moveCountLabel.Location = new Point(historyHeader.ClientSize.Width - _reviewButton.Width - _moveCountLabel.Width - 10, 5);
+        };
+        historyLayout.Controls.Add(historyHeader, 0, 0);
+
+        _moveList.Dock = DockStyle.Fill;
+        _moveList.BackColor = PanelColor;
+        _moveList.ForeColor = TextColor;
+        _moveList.BorderStyle = BorderStyle.None;
+        _moveList.Font = new Font("Consolas", 11F);
+        _moveList.IntegralHeight = false;
+        _moveList.ItemHeight = 28;
+        _moveList.DoubleClick += (_, _) =>
+        {
+            if (_moveList.SelectedIndex >= 0)
+            {
+                int ply = Math.Min(_playedMoves.Count, (_moveList.SelectedIndex + 1) * 2);
+                if (_isReviewing) SetReviewPly(ply); else SetReviewMode(true, ply);
+            }
+        };
+        historyLayout.Controls.Add(_moveList, 0, 1);
+
+        TableLayoutPanel replayControls = new()
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            Padding = new Padding(0, 3, 0, 0),
+            ColumnCount = 6,
+            RowCount = 1
+        };
+        for (int i = 0; i < 4; i++)
+            replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 9));
+        replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
+        replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16));
+        replayControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        ConfigureReplayButton(_reviewStartButton, "|◀", "ReviewStart");
+        _reviewStartButton.Click += (_, _) => SetReviewPly(0);
+        ConfigureReplayButton(_reviewPreviousButton, "◀", "ReviewPrevious");
+        _reviewPreviousButton.Click += (_, _) => SetReviewPly(_reviewPly - 1);
+        ConfigureReplayButton(_reviewNextButton, "▶", "ReviewNext");
+        _reviewNextButton.Click += (_, _) => SetReviewPly(_reviewPly + 1);
+        ConfigureReplayButton(_reviewEndButton, "▶|", "ReviewEnd");
+        _reviewEndButton.Click += (_, _) => SetReviewPly(_playedMoves.Count);
+        _reviewSeek.Minimum = 0;
+        _reviewSeek.Maximum = 1;
+        _reviewSeek.TickStyle = TickStyle.None;
+        _reviewSeek.AutoSize = false;
+        _reviewSeek.Dock = DockStyle.Fill;
+        _reviewSeek.Width = 120;
+        _reviewSeek.Height = 34;
+        _reviewSeek.ValueChanged += (_, _) =>
+        {
+            if (!_syncingReviewControls && _isReviewing)
+                SetReviewPly(_reviewSeek.Value);
+        };
+        _reviewPositionLabel.AutoSize = false;
+        _reviewPositionLabel.Width = 78;
+        _reviewPositionLabel.Height = 32;
+        _reviewPositionLabel.TextAlign = ContentAlignment.MiddleRight;
+        _reviewPositionLabel.ForeColor = MutedColor;
+        _reviewPositionLabel.Font = new Font("Microsoft YaHei UI", 8F);
+        replayControls.Controls.Add(_reviewStartButton, 0, 0);
+        replayControls.Controls.Add(_reviewPreviousButton, 1, 0);
+        replayControls.Controls.Add(_reviewNextButton, 2, 0);
+        replayControls.Controls.Add(_reviewEndButton, 3, 0);
+        replayControls.Controls.Add(_reviewSeek, 4, 0);
+        replayControls.Controls.Add(_reviewPositionLabel, 5, 0);
+        historyLayout.Controls.Add(replayControls, 0, 2);
+        historyPanel.Controls.Add(historyLayout);
+        sidePanel.Controls.Add(historyPanel, 0, 5);
+
+        _footerLabel.Dock = DockStyle.Fill;
+        _footerLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _footerLabel.ForeColor = MutedColor;
+        _footerLabel.Font = new Font("Microsoft YaHei UI", 8F);
+        _footerLabel.BackColor = WindowColor;
+        _footerLabel.Padding = new Padding(2, 0, 0, 0);
+        sidePanel.Controls.Add(_footerLabel, 0, 6);
+    }
+
+    private Button CreateActionButton(string text, Color backColor, Color? foreColor = null)
+    {
+        Button button = new() { Text = text };
+        StyleActionButton(button, backColor, foreColor ?? TextColor);
+        return button;
+    }
+
+    private static void StyleActionButton(Button button, Color backColor, Color foreColor)
+    {
+        button.Width = 132;
+        button.Height = 38;
+        button.Margin = new Padding(0, 0, 10, 0);
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.BackColor = backColor;
+        button.ForeColor = foreColor;
+        button.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
+        button.Cursor = Cursors.Hand;
+        button.UseVisualStyleBackColor = false;
+    }
+
+    private Square GetActualSquare(int displayRow, int displayColumn)
+        => _isFlipped ? new Square(7 - displayRow, 7 - displayColumn) : new Square(displayRow, displayColumn);
+
+    private void OnSquareClicked(Square square)
+    {
+        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+            return;
+
+        if (_selectedSquare.HasValue && _legalTargets.Contains(square))
+        {
+            Piece movingPiece = _engine.GetPiece(_selectedSquare.Value);
+            PieceType promotion = PieceType.None;
+            if (movingPiece.Type == PieceType.Pawn && square.Row is 0 or 7)
+            {
+                PieceType? choice = ChoosePromotion(movingPiece.Side);
+                if (!choice.HasValue)
+                    return;
+                promotion = choice.Value;
+            }
+
+            ChessMove move = new(_selectedSquare.Value, square, promotion);
+            string notation = _engine.GetMoveNotation(move);
+            Side movingSide = _engine.SideToMove;
+            if (!SettleClockBeforeMove(movingSide))
+                return;
+            TimeSpan whiteBefore = _whiteRemaining;
+            TimeSpan blackBefore = _blackRemaining;
+            _engine.Play(move);
+            GameResult result = _engine.GetResult();
+            if (result == (movingSide == Side.White ? GameResult.WhiteWinsByCheckmate : GameResult.BlackWinsByCheckmate))
+                notation += "#";
+            else if (_engine.IsInCheck(_engine.SideToMove))
+                notation += "+";
+            _playedMoves.Add(new PlayedMove(move, movingSide, notation, whiteBefore, blackBefore));
+            AddIncrement(movingSide);
+            _lastMove = move;
+            _selectedSquare = null;
+            _legalTargets.Clear();
+            if (result == GameResult.Ongoing)
+                StartClockForCurrentTurn();
+            else
+                StopClock();
+            RefreshGame();
+            return;
+        }
+
+        Piece clickedPiece = _engine.GetPiece(square);
+        if (!clickedPiece.IsEmpty && clickedPiece.Side == _engine.SideToMove)
+        {
+            _selectedSquare = square;
+            _legalTargets = _engine.GetLegalMoves(square).Select(move => move.To).ToHashSet();
+        }
+        else
+        {
+            _selectedSquare = null;
+            _legalTargets.Clear();
+        }
+        RefreshBoard();
+    }
+
+    private PieceType? ChoosePromotion(Side side)
+    {
+        using Form dialog = new()
+        {
+            Text = T("PromotionTitle"),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            BackColor = PanelColor,
+            ForeColor = TextColor,
+            ClientSize = new Size(380, 132),
+            Font = Font
+        };
+        Label prompt = new()
+        {
+            Text = T("PromotionPrompt"),
+            AutoSize = true,
+            ForeColor = TextColor,
+            Location = new Point(16, 13),
+            Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold)
+        };
+        dialog.Controls.Add(prompt);
+        FlowLayoutPanel choices = new()
+        {
+            Location = new Point(12, 45),
+            Size = new Size(356, 72),
+            WrapContents = false,
+            BackColor = PanelColor
+        };
+        PieceType selected = PieceType.Queen;
+        foreach (PieceType type in new[] { PieceType.Queen, PieceType.Rook, PieceType.Bishop, PieceType.Knight })
+        {
+            Button choice = new()
+            {
+                Text = Glyph(new Piece(side, type)),
+                Width = 78,
+                Height = 64,
+                Margin = new Padding(3),
+                Font = new Font("Segoe UI Symbol", 31F),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(48, 59, 67),
+                ForeColor = side == Side.White ? Color.White : Color.FromArgb(20, 25, 30),
+                UseVisualStyleBackColor = false,
+                Cursor = Cursors.Hand
+            };
+            choice.FlatAppearance.BorderSize = 0;
+            choice.Click += (_, _) => { selected = type; dialog.DialogResult = DialogResult.OK; dialog.Close(); };
+            choices.Controls.Add(choice);
+        }
+        dialog.Controls.Add(choices);
+        return dialog.ShowDialog(this) == DialogResult.OK ? selected : null;
+    }
+
+    private void RefreshGame()
+    {
+        RefreshBoard();
+        RefreshMoveList();
+        ChessEngine shownEngine = DisplayEngine;
+        GameResult result = shownEngine.GetResult();
+        bool over = !_isReviewing && (_resignedSide.HasValue || _timeoutWinner.HasValue || result != GameResult.Ongoing);
+        _undoButton.Enabled = !_isReviewing && (_engine.UndoCount > 0 || _resignedSide.HasValue || (_timeoutWinner.HasValue && _playedMoves.Count > 0));
+        _resignButton.Enabled = !_isReviewing && !over;
+        _reviewButton.Enabled = _isReviewing || _playedMoves.Count > 0;
+        _reviewButton.Text = T(_isReviewing ? "ExitReview" : "Review");
+        foreach (ChessSquareButton button in _squares)
+            button.Enabled = !_isReviewing && !over;
+
+        if (_isReviewing)
+        {
+            _turnLabel.Text = shownEngine.SideToMove == Side.White ? T("WhiteToMove") : T("BlackToMove");
+            _statusLabel.Text = T("ReviewMode");
+            _sideBadge.Text = T("Review");
+            _sideBadge.BackColor = Color.FromArgb(51, 66, 61);
+            _sideBadge.ForeColor = Color.FromArgb(197, 217, 193);
+        }
+        else if (_resignedSide.HasValue)
+        {
+            Side winner = Opposite(_resignedSide.Value);
+            _turnLabel.Text = winner == Side.White ? T("WhiteWins") : T("BlackWins");
+            _statusLabel.Text = T("Resigned");
+            SetGameOverBadge();
+        }
+        else if (_timeoutWinner.HasValue)
+        {
+            if (_timeoutIsDraw)
+            {
+                _turnLabel.Text = T("Draw");
+                _statusLabel.Text = T("TimeoutDraw");
+            }
+            else
+            {
+                _turnLabel.Text = _timeoutWinner == Side.White ? T("WhiteWins") : T("BlackWins");
+                _statusLabel.Text = _timeoutWinner == Side.White ? T("TimeoutBlack") : T("TimeoutWhite");
+            }
+            SetGameOverBadge();
+        }
+        else if (result == GameResult.Ongoing)
+        {
+            _turnLabel.Text = shownEngine.SideToMove == Side.White ? T("WhiteToMove") : T("BlackToMove");
+            _statusLabel.Text = shownEngine.IsInCheck(shownEngine.SideToMove) ? T("Check") : T("YourTurn");
+            _sideBadge.Text = shownEngine.SideToMove == Side.White ? T("White") : T("Black");
+            _sideBadge.BackColor = shownEngine.SideToMove == Side.White ? Color.FromArgb(221, 213, 194) : Color.FromArgb(58, 68, 75);
+            _sideBadge.ForeColor = shownEngine.SideToMove == Side.White ? Color.FromArgb(50, 46, 40) : TextColor;
+        }
+        else
+        {
+            (string title, string detail) = result switch
+            {
+                GameResult.WhiteWinsByCheckmate => (T("WhiteWins"), T("CheckmateWhite")),
+                GameResult.BlackWinsByCheckmate => (T("BlackWins"), T("CheckmateBlack")),
+                GameResult.Stalemate => (T("Draw"), T("Stalemate")),
+                GameResult.DrawByRepetition => (T("Draw"), T("DrawRepetition")),
+                GameResult.DrawByFiftyMoveRule => (T("Draw"), T("DrawFiftyMove")),
+                GameResult.DrawByInsufficientMaterial => (T("Draw"), T("DrawInsufficient")),
+                _ => (T("GameOver"), "")
+            };
+            _turnLabel.Text = title;
+            _statusLabel.Text = detail;
+            SetGameOverBadge();
+        }
+
+        UpdateReviewControls();
+        UpdateClockDisplay();
+    }
+
+    private void SetGameOverBadge()
+    {
+        _sideBadge.Text = T("GameOver");
+        _sideBadge.BackColor = Color.FromArgb(87, 65, 54);
+        _sideBadge.ForeColor = TextColor;
+    }
+
+    private void RefreshBoard()
+    {
+        ChessEngine shownEngine = DisplayEngine;
+        for (int displayRow = 0; displayRow < 8; displayRow++)
+        {
+            for (int displayColumn = 0; displayColumn < 8; displayColumn++)
+            {
+                Square square = GetActualSquare(displayRow, displayColumn);
+                ChessSquareButton button = _squares[displayRow, displayColumn];
+                Piece piece = shownEngine.GetPiece(square);
+                bool selected = _selectedSquare == square;
+                bool isTarget = _legalTargets.Contains(square);
+                bool last = _lastMove.HasValue && (_lastMove.Value.From == square || _lastMove.Value.To == square);
+                Color baseColor = ((displayRow + displayColumn) % 2 == 0) ? LightSquare : DarkSquare;
+                button.BackColor = selected ? SelectedSquare : isTarget ? TargetSquare : last ? Blend(baseColor, Color.FromArgb(201, 191, 107), .34F) : baseColor;
+                button.Glyph = piece.IsEmpty ? "" : Glyph(piece);
+                button.PieceSide = piece.IsEmpty ? null : piece.Side;
+                button.ShowTargetDot = isTarget && piece.IsEmpty;
+                button.Invalidate();
+            }
+        }
+    }
+
+    private void RefreshMoveList()
+    {
+        _moveList.BeginUpdate();
+        _moveList.Items.Clear();
+        for (int i = 0; i < _playedMoves.Count; i += 2)
+        {
+            string white = _playedMoves[i].Notation;
+            string black = i + 1 < _playedMoves.Count ? _playedMoves[i + 1].Notation : "";
+            _moveList.Items.Add($"{(i / 2) + 1,2}.  {white,-10} {black}");
+        }
+        _moveList.EndUpdate();
+        if (_moveList.Items.Count > 0)
+        {
+            _moveList.TopIndex = _moveList.Items.Count - 1;
+            int selected = _isReviewing
+                ? _reviewPly == 0 ? -1 : Math.Min((_reviewPly - 1) / 2, _moveList.Items.Count - 1)
+                : _moveList.Items.Count - 1;
+            _moveList.SelectedIndex = selected;
+        }
+        _moveCountLabel.Text = string.Format(T("MovesCount"), _playedMoves.Count);
+    }
+
+    private void StartNewGame()
+    {
+        StopClock();
+        _isReviewing = false;
+        _reviewEngine = null;
+        _reviewPly = 0;
+        _activeTimeControl = _timeControlSelector.SelectedItem is TimeControlPreset selected
+            ? selected
+            : new TimeControlPreset("10+0", 10, 0);
+        _incrementSeconds = _activeTimeControl.IncrementSeconds;
+        _whiteRemaining = TimeSpan.FromMinutes(_activeTimeControl.Minutes);
+        _blackRemaining = TimeSpan.FromMinutes(_activeTimeControl.Minutes);
+        _engine.Reset();
+        _playedMoves.Clear();
+        _selectedSquare = null;
+        _legalTargets.Clear();
+        _lastMove = null;
+        _resignedSide = null;
+        _timeoutWinner = null;
+        _timeoutIsDraw = false;
+        _reviewSeek.Maximum = 1;
+        _reviewSeek.Value = 0;
+        UpdateTimeControlHint();
+        StartClockForCurrentTurn();
+        RefreshGame();
+    }
+
+    private void UndoMove()
+    {
+        if (_isReviewing)
+            return;
+        StopClock();
+        if (_playedMoves.Count > 0 && _engine.Undo())
+        {
+            PlayedMove undone = _playedMoves[^1];
+            _playedMoves.RemoveAt(_playedMoves.Count - 1);
+            _whiteRemaining = undone.WhiteBefore;
+            _blackRemaining = undone.BlackBefore;
+            _lastMove = _playedMoves.Count > 0 ? _playedMoves[^1].Move : null;
+        }
+        _resignedSide = null;
+        _timeoutWinner = null;
+        _timeoutIsDraw = false;
+        _selectedSquare = null;
+        _legalTargets.Clear();
+        if (_engine.GetResult() == GameResult.Ongoing)
+            StartClockForCurrentTurn();
+        RefreshGame();
+    }
+
+    private void Resign()
+    {
+        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+            return;
+        string sideName = _engine.SideToMove == Side.White ? T("White") : T("Black");
+        if (MessageBox.Show(this, string.Format(T("ResignPrompt"), sideName), T("ResignTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        if (_timeoutWinner.HasValue || !SettleClockBeforeMove(_engine.SideToMove))
+            return;
+        _resignedSide = _engine.SideToMove;
+        StopClock();
+        RefreshGame();
+    }
+
+    private ChessEngine DisplayEngine => _isReviewing ? _reviewEngine! : _engine;
+
+    private static Side Opposite(Side side) => side == Side.White ? Side.Black : Side.White;
+
+    private void StartClockForCurrentTurn()
+    {
+        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+        {
+            StopClock();
+            UpdateClockDisplay();
+            return;
+        }
+        _turnClock.Restart();
+        _clockTimer.Start();
+        UpdateClockDisplay();
+    }
+
+    private void StopClock()
+    {
+        _clockTimer.Stop();
+        _turnClock.Stop();
+    }
+
+    private bool SettleClockBeforeMove(Side side)
+    {
+        TimeSpan remaining = CurrentRemaining(side);
+        SetRemaining(side, remaining);
+        _turnClock.Reset();
+        if (remaining <= TimeSpan.Zero)
+        {
+            HandleTimeout(side);
+            return false;
+        }
+        return true;
+    }
+
+    private TimeSpan CurrentRemaining(Side side)
+    {
+        TimeSpan stored = side == Side.White ? _whiteRemaining : _blackRemaining;
+        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.SideToMove != side)
+            return stored;
+        return stored - _turnClock.Elapsed;
+    }
+
+    private void SetRemaining(Side side, TimeSpan value)
+    {
+        if (side == Side.White) _whiteRemaining = value; else _blackRemaining = value;
+    }
+
+    private void AddIncrement(Side side)
+    {
+        TimeSpan remaining = side == Side.White ? _whiteRemaining : _blackRemaining;
+        SetRemaining(side, remaining + TimeSpan.FromSeconds(_incrementSeconds));
+    }
+
+    private void TickClock()
+    {
+        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+        {
+            UpdateClockDisplay();
+            return;
+        }
+        Side side = _engine.SideToMove;
+        if (CurrentRemaining(side) <= TimeSpan.Zero)
+            HandleTimeout(side);
+        else
+            UpdateClockDisplay();
+    }
+
+    private void HandleTimeout(Side flaggedSide)
+    {
+        SetRemaining(flaggedSide, TimeSpan.Zero);
+        Side candidate = Opposite(flaggedSide);
+        _timeoutIsDraw = !HasMatingPotential(candidate, flaggedSide);
+        _timeoutWinner = _timeoutIsDraw ? null : candidate;
+        if (_timeoutIsDraw)
+            _timeoutWinner = candidate; // Non-null also marks a completed game; _timeoutIsDraw controls the displayed result.
+        StopClock();
+        RefreshGame();
+    }
+
+    private bool HasMatingPotential(Side attacker, Side defender)
+    {
+        List<PieceType> attackingPieces = [];
+        bool defenderHasNonKingPiece = false;
+        for (int row = 0; row < 8; row++)
+            for (int column = 0; column < 8; column++)
+            {
+                Piece piece = _engine.GetPiece(new Square(row, column));
+                if (piece.IsEmpty || piece.Type == PieceType.King)
+                    continue;
+                if (piece.Side == attacker) attackingPieces.Add(piece.Type);
+                else if (piece.Side == defender) defenderHasNonKingPiece = true;
+            }
+        if (attackingPieces.Any(type => type is PieceType.Pawn or PieceType.Rook or PieceType.Queen))
+            return true;
+        int minorCount = attackingPieces.Count(type => type is PieceType.Bishop or PieceType.Knight);
+        return minorCount >= 2 || (minorCount == 1 && defenderHasNonKingPiece);
+    }
+
+    private void UpdateClockDisplay()
+    {
+        TimeSpan white = CurrentRemaining(Side.White);
+        TimeSpan black = CurrentRemaining(Side.Black);
+        if (white < TimeSpan.Zero) white = TimeSpan.Zero;
+        if (black < TimeSpan.Zero) black = TimeSpan.Zero;
+        _whiteClockLabel.Text = FormatClock(white);
+        _blackClockLabel.Text = FormatClock(black);
+        bool whiteActive = !_isReviewing && !_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.SideToMove == Side.White && _engine.GetResult() == GameResult.Ongoing;
+        bool blackActive = !_isReviewing && !_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.SideToMove == Side.Black && _engine.GetResult() == GameResult.Ongoing;
+        if (_whiteClockCard is not null) _whiteClockCard.BackColor = whiteActive ? Color.FromArgb(62, 78, 69) : Color.FromArgb(39, 48, 55);
+        if (_blackClockCard is not null) _blackClockCard.BackColor = blackActive ? Color.FromArgb(62, 78, 69) : Color.FromArgb(39, 48, 55);
+        _whiteClockLabel.ForeColor = white <= TimeSpan.FromSeconds(10) ? Color.FromArgb(255, 170, 148) : TextColor;
+        _blackClockLabel.ForeColor = black <= TimeSpan.FromSeconds(10) ? Color.FromArgb(255, 170, 148) : TextColor;
+    }
+
+    private static string FormatClock(TimeSpan time)
+        => time.TotalHours >= 1 ? $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}" : $"{(int)time.TotalMinutes}:{time.Seconds:00}";
+
+    private void SetReviewMode(bool reviewing, int? requestedPly = null)
+    {
+        if (reviewing == _isReviewing)
+        {
+            if (reviewing && requestedPly.HasValue)
+                SetReviewPly(requestedPly.Value);
+            return;
+        }
+        if (reviewing)
+        {
+            if (_playedMoves.Count == 0)
+                return;
+            if (!_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.GetResult() == GameResult.Ongoing &&
+                !SettleClockBeforeMove(_engine.SideToMove))
+                return;
+            StopClock();
+            _isReviewing = true;
+            _reviewEngine = new ChessEngine();
+            SetReviewPly(requestedPly ?? _playedMoves.Count);
+        }
+        else
+        {
+            _isReviewing = false;
+            _reviewEngine = null;
+            _reviewPly = 0;
+            _selectedSquare = null;
+            _legalTargets.Clear();
+            _lastMove = _playedMoves.Count > 0 ? _playedMoves[^1].Move : null;
+            if (!_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.GetResult() == GameResult.Ongoing)
+                StartClockForCurrentTurn();
+        }
+        RefreshGame();
+    }
+
+    private void SetReviewPly(int ply)
+    {
+        if (!_isReviewing || _reviewEngine is null)
+            return;
+        _reviewPly = Math.Clamp(ply, 0, _playedMoves.Count);
+        _reviewEngine.Reset();
+        for (int i = 0; i < _reviewPly; i++)
+            _reviewEngine.Play(_playedMoves[i].Move);
+        _selectedSquare = null;
+        _legalTargets.Clear();
+        _lastMove = _reviewPly > 0 ? _playedMoves[_reviewPly - 1].Move : null;
+        _syncingReviewControls = true;
+        _reviewSeek.Maximum = Math.Max(1, _playedMoves.Count);
+        _reviewSeek.Value = Math.Min(_reviewPly, _reviewSeek.Maximum);
+        _syncingReviewControls = false;
+        _reviewPositionLabel.Text = string.Format(T("ReplayPosition"), _reviewPly, _playedMoves.Count);
+        RefreshGame();
+    }
+
+    private void UpdateReviewControls()
+    {
+        _syncingReviewControls = true;
+        _reviewSeek.Maximum = Math.Max(1, _playedMoves.Count);
+        _reviewSeek.Value = Math.Min(_reviewPly, _reviewSeek.Maximum);
+        _syncingReviewControls = false;
+        _reviewPositionLabel.Text = string.Format(T("ReplayPosition"), _reviewPly, _playedMoves.Count);
+        bool canNavigate = _isReviewing && _playedMoves.Count > 0;
+        _reviewSeek.Enabled = canNavigate;
+        _reviewStartButton.Enabled = canNavigate && _reviewPly > 0;
+        _reviewPreviousButton.Enabled = canNavigate && _reviewPly > 0;
+        _reviewNextButton.Enabled = canNavigate && _reviewPly < _playedMoves.Count;
+        _reviewEndButton.Enabled = canNavigate && _reviewPly < _playedMoves.Count;
+    }
+
+    private static string Glyph(Piece piece) => (piece.Side, piece.Type) switch
+    {
+        (Side.White, PieceType.King) => "♔",
+        (Side.White, PieceType.Queen) => "♕",
+        (Side.White, PieceType.Rook) => "♖",
+        (Side.White, PieceType.Bishop) => "♗",
+        (Side.White, PieceType.Knight) => "♘",
+        (Side.White, PieceType.Pawn) => "♙",
+        (Side.Black, PieceType.King) => "♚",
+        (Side.Black, PieceType.Queen) => "♛",
+        (Side.Black, PieceType.Rook) => "♜",
+        (Side.Black, PieceType.Bishop) => "♝",
+        (Side.Black, PieceType.Knight) => "♞",
+        (Side.Black, PieceType.Pawn) => "♟",
+        _ => ""
+    };
+
+    private static Color Blend(Color first, Color second, float amount)
+        => Color.FromArgb(
+            (int)(first.R * (1 - amount) + second.R * amount),
+            (int)(first.G * (1 - amount) + second.G * amount),
+            (int)(first.B * (1 - amount) + second.B * amount));
+
+    private sealed record PlayedMove(ChessMove Move, Side Side, string Notation, TimeSpan WhiteBefore, TimeSpan BlackBefore);
+    private sealed record TimeControlPreset(string Label, int Minutes, int IncrementSeconds)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed class AspectBoard : Panel
+    {
+        protected override void OnResize(EventArgs eventArgs)
+        {
+            base.OnResize(eventArgs);
+            if (Controls.Count == 0)
+                return;
+            Control board = Controls[0];
+            int side = Math.Max(0, Math.Min(ClientSize.Width, ClientSize.Height));
+            board.Size = new Size(side, side);
+            board.Location = new Point((ClientSize.Width - side) / 2, (ClientSize.Height - side) / 2);
+        }
+    }
+
+    private sealed class ChessSquareButton : Button
+    {
+        public string Glyph = "";
+        public Side? PieceSide;
+        public bool ShowTargetDot;
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            if (ShowTargetDot)
+            {
+                float dotSize = Math.Max(10F, Math.Min(ClientSize.Width, ClientSize.Height) * .15F);
+                using SolidBrush dotBrush = new(Color.FromArgb(105, 30, 35, 32));
+                e.Graphics.FillEllipse(dotBrush,
+                    (ClientSize.Width - dotSize) / 2F,
+                    (ClientSize.Height - dotSize) / 2F,
+                    dotSize,
+                    dotSize);
+            }
+            if (Glyph.Length == 0)
+                return;
+
+            using Font glyphFont = new("Segoe UI Symbol", Math.Max(20F, Math.Min(ClientSize.Width, ClientSize.Height) * .62F), FontStyle.Regular, GraphicsUnit.Point);
+            using GraphicsPath path = new();
+            RectangleF bounds = new(ClientSize.Width * .12F, ClientSize.Height * .04F, ClientSize.Width * .76F, ClientSize.Height * .88F);
+            path.AddString(Glyph, glyphFont.FontFamily, (int)FontStyle.Regular, e.Graphics.DpiY * glyphFont.Size / 72F, bounds, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            bool whitePiece = PieceSide == Side.White;
+            using SolidBrush shadowBrush = new(Color.FromArgb(72, 18, 24, 25));
+            using GraphicsPath shadowPath = (GraphicsPath)path.Clone();
+            using Matrix shadowOffset = new();
+            shadowOffset.Translate(1.5F, 2F);
+            shadowPath.Transform(shadowOffset);
+            e.Graphics.FillPath(shadowBrush, shadowPath);
+
+            using SolidBrush fill = new(whitePiece ? Color.FromArgb(255, 252, 241) : Color.FromArgb(30, 36, 41));
+            using Pen outline = new(whitePiece ? Color.FromArgb(116, 82, 57) : Color.FromArgb(231, 218, 193), 1.8F) { LineJoin = LineJoin.Round };
+            e.Graphics.FillPath(fill, path);
+            e.Graphics.DrawPath(outline, path);
+        }
+    }
+}

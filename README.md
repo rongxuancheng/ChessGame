@@ -1,4 +1,4 @@
-# 国际象棋（双人本地对战）
+# 国际象棋（双人对战）
 
 使用 C# 和 Windows Forms 编写，适合在 Visual Studio 2026 中打开和编译。
 
@@ -17,9 +17,13 @@ dotnet run --project ChessGame.csproj
 
 目标框架为 `net10.0-windows`。程序不需要额外 NuGet 套件。
 
+## Windows 版下载
+
+从 [GitHub Releases](https://github.com/rongxuancheng/ChessGame/releases/latest/download/ChessGame-Windows.zip) 下载压缩包，解压后运行 `ChessGame.exe`。此版本需要安装 .NET 10 Desktop Runtime。
+
 ## 已实现
 
-- 两位玩家在同一台电脑轮流走棋。
+- 两位玩家在同一台电脑轮流走棋，也可通过房间码跨网络联机。
 - 棋子合法走法、将军、将死与逼和判断。
 - 王车易位、吃过路兵、兵升变（后、车、象、马）。
 - 悔棋、新局、翻转棋盘、认输和走棋记录。
@@ -27,10 +31,14 @@ dotnet run --project ChessGame.csproj
 - 中英文界面切换，支持 5+0、10+0、10+5、15+10 四种棋钟预设。
 - 棋钟支持走棋加秒、超时判定和悔棋时恢复时间。
 - 自绘棋子带描边与阴影，棋盘采用深色主题。
+- 吃子动画、联机对手最近走法标记，以及可收起的对局侧栏。
+- 可开启自动翻转棋盘，让当前行棋方始终位于棋盘下方；设置会保存在本机。
 - 三次重复局面、连续 50 回合未吃子或走兵、子力不足的和棋判定。
 
 点击棋子后，棋盘会标出可以落子的格子；点击目标格完成走棋。
 
-## 联机开发
+## 联机对战
 
-Cloudflare 联机服务端原型与部署步骤见 [online/README.md](online/README.md)。当前 WinForms 程序仍是本地双人版；联机网页和桌面端接入是后续开发项。
+先按 [online/README.md](online/README.md) 部署 Cloudflare Worker。桌面程序点右上角“联机”，输入 Worker 地址，再创建房间或加入对方的六位房间码。创建者把 Worker 地址和房间码发给另一位玩家。
+
+联机模式通过 WebSocket 连接 Worker，并在重连时恢复本机保存的房间座位。当前 Worker 协议尚未提供棋钟、悔棋、认输或和棋请求，因此这些操作在联机局中不可用；离线双人局仍可使用棋钟与悔棋。

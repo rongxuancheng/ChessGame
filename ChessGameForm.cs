@@ -1,6 +1,8 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Diagnostics;
+using System.Net.WebSockets;
+using System.Text.Json;
 
 namespace ChessGame;
 
@@ -37,6 +39,9 @@ internal sealed class ChessGameForm : Form
     private readonly Button _newGameButton = new();
     private readonly Button _undoButton = new();
     private readonly Button _flipButton = new();
+    private readonly Button _onlineButton = new();
+    private readonly Button _sidebarToggleButton = new();
+    private readonly CheckBox _autoFlipCheckBox = new();
     private readonly Button _resignButton = new();
     private readonly Button _reviewButton = new();
     private readonly Button _reviewStartButton = new();
@@ -47,16 +52,38 @@ internal sealed class ChessGameForm : Form
     private readonly ComboBox _timeControlSelector = new();
     private readonly TrackBar _reviewSeek = new();
     private readonly System.Windows.Forms.Timer _clockTimer = new() { Interval = 100 };
+    private readonly System.Windows.Forms.Timer _captureAnimationTimer = new() { Interval = 24 };
     private readonly Stopwatch _turnClock = new();
     private readonly ToolTip _toolTip = new();
+    private TableLayoutPanel? _rootLayout;
+    private Panel? _boardHost;
+    private TableLayoutPanel? _sidePanel;
     private Panel? _whiteClockCard;
     private Panel? _blackClockCard;
+    private OnlineChessClient? _onlineClient;
     private Square? _selectedSquare;
     private HashSet<Square> _legalTargets = [];
     private ChessMove? _lastMove;
+    private ChessMove? _lastOpponentMove;
+    private Square? _animatedCaptureSquare;
+    private Piece _animatedCapturePiece;
+    private TimeSpan _captureAnimationElapsed;
+    private Side? _onlineSeat;
+    private string _onlineRoomCode = "";
+    private int _onlineExpectedMoveCount;
+    private ChessMove? _pendingOnlineMove;
     private bool _isFlipped;
+    private bool _sidePanelCollapsed;
+    private bool _onlineMode;
+    private bool _onlineConnected;
+    private bool _onlinePendingMove;
+    private bool _onlineFinished;
+    private bool _onlineOpponentJoined;
+    private bool _onlineStateReady;
+    private string? _onlineStatusNotice;
     private Side? _resignedSide;
     private Side? _timeoutWinner;
+    private bool _timeoutOccurred;
     private bool _timeoutIsDraw;
     private bool _isEnglish;
     private bool _isReviewing;
@@ -66,6 +93,8 @@ internal sealed class ChessGameForm : Form
     private int _incrementSeconds;
     private TimeSpan _whiteRemaining;
     private TimeSpan _blackRemaining;
+    private TimeSpan _turnStartWhiteRemaining;
+    private TimeSpan _turnStartBlackRemaining;
     private TimeControlPreset _activeTimeControl = new("10+0", 10, 0);
 
     public ChessGameForm()
@@ -77,9 +106,18 @@ internal sealed class ChessGameForm : Form
         ForeColor = TextColor;
         Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Regular, GraphicsUnit.Point);
 
+        _autoFlipCheckBox.Checked = ChessGamePreferences.AutoFlip;
         BuildLayout();
         _clockTimer.Tick += (_, _) => TickClock();
-        FormClosed += (_, _) => { _clockTimer.Stop(); _turnClock.Stop(); };
+        _captureAnimationTimer.Tick += (_, _) => TickCaptureAnimation();
+        FormClosed += async (_, _) =>
+        {
+            _clockTimer.Stop();
+            _captureAnimationTimer.Stop();
+            _turnClock.Stop();
+            if (_onlineClient is not null)
+                await _onlineClient.DisposeAsync();
+        };
         _timeControlSelector.SelectedIndex = 1;
         ApplyLanguage();
         StartNewGame();
@@ -91,12 +129,15 @@ internal sealed class ChessGameForm : Form
     {
         Text = T("WindowTitle");
         _titleLabel.Text = T("Title");
-        _subtitleLabel.Text = T("Subtitle");
+        _subtitleLabel.Text = _onlineMode ? GetOnlineRoomSubtitle() : T("Subtitle");
         _timeControlLabel.Text = T("TimeControl");
         _historyTitleLabel.Text = T("History");
         _newGameButton.Text = T("NewGame");
         _undoButton.Text = T("Undo");
         _flipButton.Text = T("FlipBoard");
+        _onlineButton.Text = T(_onlineMode ? "LeaveOnline" : "Online");
+        _sidebarToggleButton.Text = T(_sidePanelCollapsed ? "ExpandSidebar" : "CollapseSidebar");
+        _autoFlipCheckBox.Text = T("AutoFlip");
         _resignButton.Text = T("Resign");
         _reviewButton.Text = T(_isReviewing ? "ExitReview" : "Review");
         _whiteClockTitle.Text = T("White");
@@ -104,6 +145,7 @@ internal sealed class ChessGameForm : Form
         _footerLabel.Text = T("Hint");
         _toolTip.SetToolTip(_languageSelector, T("Language"));
         _toolTip.SetToolTip(_timeControlSelector, T("NextGame"));
+        _toolTip.SetToolTip(_autoFlipCheckBox, T("AutoFlip"));
         _reviewStartButton.AccessibleName = T("ReviewStart");
         _reviewPreviousButton.AccessibleName = T("ReviewPrevious");
         _reviewNextButton.AccessibleName = T("ReviewNext");
@@ -147,6 +189,45 @@ internal sealed class ChessGameForm : Form
         return card;
     }
 
+    private static void ConfigureHeaderButton(Button button, Color backColor)
+    {
+        button.Width = 118;
+        button.Height = 34;
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.BackColor = backColor;
+        button.ForeColor = TextColor;
+        button.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        button.Cursor = Cursors.Hand;
+        button.UseVisualStyleBackColor = false;
+        button.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+    }
+
+    private void LayoutHeaderActions(Control header)
+    {
+        int right = header.ClientSize.Width;
+        _languageSelector.Location = new Point(right - _languageSelector.Width, 18);
+        _autoFlipCheckBox.Location = new Point(right - _languageSelector.Width - _autoFlipCheckBox.Width - 10, 19);
+        _sidebarToggleButton.Location = new Point(_autoFlipCheckBox.Left - _sidebarToggleButton.Width - 8, 18);
+        _onlineButton.Location = new Point(_sidebarToggleButton.Left - _onlineButton.Width - 8, 18);
+    }
+
+    private void ToggleSidebar()
+    {
+        if (_rootLayout is null || _sidePanel is null || _boardHost is null)
+            return;
+
+        _sidePanelCollapsed = !_sidePanelCollapsed;
+        _sidePanel.Visible = !_sidePanelCollapsed;
+        _rootLayout.ColumnStyles[0].SizeType = SizeType.Percent;
+        _rootLayout.ColumnStyles[0].Width = _sidePanelCollapsed ? 100 : 68;
+        _rootLayout.ColumnStyles[1].SizeType = _sidePanelCollapsed ? SizeType.Absolute : SizeType.Percent;
+        _rootLayout.ColumnStyles[1].Width = _sidePanelCollapsed ? 0 : 32;
+        _boardHost.Padding = _sidePanelCollapsed ? Padding.Empty : new Padding(0, 0, 26, 0);
+        _sidebarToggleButton.Text = T(_sidePanelCollapsed ? "ExpandSidebar" : "CollapseSidebar");
+        _rootLayout.PerformLayout();
+    }
+
     private void ConfigureReplayButton(Button button, string glyph, string key)
     {
         button.Text = glyph;
@@ -176,6 +257,7 @@ internal sealed class ChessGameForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _rootLayout = root;
         Controls.Add(root);
 
         Panel header = new() { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 16) };
@@ -193,24 +275,45 @@ internal sealed class ChessGameForm : Form
         _languageSelector.Width = 128;
         _languageSelector.Font = new Font("Microsoft YaHei UI", 9F);
         _languageSelector.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _languageSelector.Location = new Point(header.ClientSize.Width - _languageSelector.Width, 18);
         _languageSelector.SelectedIndexChanged += (_, _) =>
         {
             _isEnglish = _languageSelector.SelectedIndex == 1;
             ApplyLanguage();
         };
-        header.Resize += (_, _) => _languageSelector.Location = new Point(header.ClientSize.Width - _languageSelector.Width, 18);
+        ConfigureHeaderButton(_onlineButton, Color.FromArgb(190, 146, 73));
+        _onlineButton.Click += (_, _) => { if (_onlineMode) LeaveOnlineMatch(); else OpenOnlineMatchDialog(); };
+        ConfigureHeaderButton(_sidebarToggleButton, PanelColor);
+        _sidebarToggleButton.Click += (_, _) => ToggleSidebar();
+        _autoFlipCheckBox.AutoSize = false;
+        _autoFlipCheckBox.Size = new Size(164, 32);
+        _autoFlipCheckBox.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        _autoFlipCheckBox.ForeColor = TextColor;
+        _autoFlipCheckBox.BackColor = Color.Transparent;
+        _autoFlipCheckBox.TextAlign = ContentAlignment.MiddleLeft;
+        _autoFlipCheckBox.Cursor = Cursors.Hand;
+        _autoFlipCheckBox.CheckedChanged += (_, _) =>
+        {
+            ChessGamePreferences.SaveAutoFlip(_autoFlipCheckBox.Checked);
+            UpdateAutomaticOrientation();
+            RefreshBoard();
+        };
+        header.Resize += (_, _) => LayoutHeaderActions(header);
         header.Controls.Add(_titleLabel);
         header.Controls.Add(_subtitleLabel);
+        header.Controls.Add(_onlineButton);
+        header.Controls.Add(_sidebarToggleButton);
+        header.Controls.Add(_autoFlipCheckBox);
         header.Controls.Add(_languageSelector);
+        LayoutHeaderActions(header);
         root.Controls.Add(header, 0, 0);
         root.SetColumnSpan(header, 2);
 
         Panel boardHost = new() { Dock = DockStyle.Fill, BackColor = WindowColor, Padding = new Padding(0, 0, 26, 0) };
+        _boardHost = boardHost;
         AspectBoard board = new() { Dock = DockStyle.Fill, BackColor = WindowColor, Padding = new Padding(5) };
         TableLayoutPanel boardGrid = new()
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.None,
             BackColor = Color.FromArgb(55, 45, 37),
             Padding = new Padding(1),
             Margin = new Padding(0),
@@ -257,6 +360,7 @@ internal sealed class ChessGameForm : Form
             ColumnCount = 1,
             RowCount = 7
         };
+        _sidePanel = sidePanel;
         sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
         sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
         sidePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
@@ -280,14 +384,20 @@ internal sealed class ChessGameForm : Form
         _statusLabel.AutoSize = true;
         _statusLabel.Font = new Font("Microsoft YaHei UI", 9.5F);
         _statusLabel.ForeColor = MutedColor;
-        _statusLabel.Location = new Point(18, 53);
+        _statusLabel.Location = new Point(18, 50);
+        _statusLabel.MaximumSize = new Size(200, 0);
         _sideBadge.AutoSize = true;
         _sideBadge.TextAlign = ContentAlignment.MiddleCenter;
         _sideBadge.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
         _sideBadge.Padding = new Padding(8, 5, 8, 5);
         _sideBadge.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _sideBadge.Location = new Point(turnCard.Width - 70, 17);
-        turnCard.Resize += (_, _) => _sideBadge.Location = new Point(turnCard.ClientSize.Width - _sideBadge.Width - 14, 16);
+        turnCard.Resize += (_, _) =>
+        {
+            _sideBadge.Location = new Point(turnCard.ClientSize.Width - _sideBadge.Width - 14, 16);
+            _turnLabel.MaximumSize = new Size(Math.Max(120, turnCard.ClientSize.Width - _sideBadge.Width - 38), 0);
+            _statusLabel.MaximumSize = new Size(Math.Max(140, turnCard.ClientSize.Width - 40), 0);
+        };
         turnCard.Controls.Add(_turnLabel);
         turnCard.Controls.Add(_statusLabel);
         turnCard.Controls.Add(_sideBadge);
@@ -353,7 +463,7 @@ internal sealed class ChessGameForm : Form
             Margin = new Padding(0, 0, 0, 6)
         };
         StyleActionButton(_newGameButton, Color.FromArgb(190, 146, 73), TextColor);
-        _newGameButton.Click += (_, _) => StartNewGame();
+        _newGameButton.Click += (_, _) => { if (_onlineMode) LeaveOnlineMatch(); else StartNewGame(); };
         StyleActionButton(_undoButton, PanelColor, TextColor);
         _undoButton.Click += (_, _) => UndoMove();
         primaryActions.Controls.Add(_newGameButton);
@@ -369,7 +479,13 @@ internal sealed class ChessGameForm : Form
             Margin = new Padding(0, 0, 0, 8)
         };
         StyleActionButton(_flipButton, PanelColor, TextColor);
-        _flipButton.Click += (_, _) => { _isFlipped = !_isFlipped; RefreshBoard(); };
+        _flipButton.Click += (_, _) =>
+        {
+            _isFlipped = !_isFlipped;
+            if (_autoFlipCheckBox.Checked)
+                _autoFlipCheckBox.Checked = false;
+            RefreshBoard();
+        };
         StyleActionButton(_resignButton, PanelColor, Color.FromArgb(238, 148, 135));
         _resignButton.Click += (_, _) => Resign();
         secondaryActions.Controls.Add(_flipButton);
@@ -419,7 +535,7 @@ internal sealed class ChessGameForm : Form
         _moveList.ItemHeight = 28;
         _moveList.DoubleClick += (_, _) =>
         {
-            if (_moveList.SelectedIndex >= 0)
+            if (_moveList.SelectedIndex >= 0 && (!_onlineMode || _onlineFinished))
             {
                 int ply = Math.Min(_playedMoves.Count, (_moveList.SelectedIndex + 1) * 2);
                 if (_isReviewing) SetReviewPly(ply); else SetReviewMode(true, ply);
@@ -436,9 +552,9 @@ internal sealed class ChessGameForm : Form
             RowCount = 1
         };
         for (int i = 0; i < 4; i++)
-            replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 9));
-        replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
-        replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16));
+            replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 11));
+        replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        replayControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
         replayControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         ConfigureReplayButton(_reviewStartButton, "|◀", "ReviewStart");
         _reviewStartButton.Click += (_, _) => SetReviewPly(0);
@@ -509,9 +625,346 @@ internal sealed class ChessGameForm : Form
     private Square GetActualSquare(int displayRow, int displayColumn)
         => _isFlipped ? new Square(7 - displayRow, 7 - displayColumn) : new Square(displayRow, displayColumn);
 
+    private void OpenOnlineMatchDialog()
+    {
+        using OnlineMatchDialog dialog = new(_isEnglish, ChessGamePreferences.ServerAddress);
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        OnlineChessClient client;
+        try
+        {
+            string roomCode = dialog.RoomCode;
+            client = new OnlineChessClient(dialog.ServerAddress, roomCode, ChessGamePreferences.GetRoomToken(roomCode));
+            ChessGamePreferences.SaveServerAddress(dialog.ServerAddress);
+        }
+        catch (ArgumentException)
+        {
+            MessageBox.Show(this, T("InvalidServerAddress"), T("OnlineDialogTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        StopClock();
+        StopCaptureAnimation();
+        _isReviewing = false;
+        _reviewEngine = null;
+        _reviewPly = 0;
+        _engine.Reset();
+        _playedMoves.Clear();
+        _selectedSquare = null;
+        _legalTargets.Clear();
+        _lastMove = null;
+        _lastOpponentMove = null;
+        _resignedSide = null;
+        _timeoutWinner = null;
+        _timeoutOccurred = false;
+        _timeoutIsDraw = false;
+        _whiteRemaining = TimeSpan.Zero;
+        _blackRemaining = TimeSpan.Zero;
+        _onlineClient = client;
+        _onlineMode = true;
+        _onlineConnected = false;
+        _onlineStateReady = false;
+        _onlinePendingMove = false;
+        _onlineFinished = false;
+        _onlineOpponentJoined = false;
+        _onlineSeat = null;
+        _onlineExpectedMoveCount = 0;
+        _pendingOnlineMove = null;
+        _onlineStatusNotice = null;
+        _onlineRoomCode = dialog.RoomCode;
+        client.ConnectionChanged += (connected, error) => RunOnUi(() =>
+        {
+            if (!ReferenceEquals(_onlineClient, client))
+                return;
+            _onlineConnected = connected;
+            if (connected)
+                _onlineStatusNotice = null;
+            else
+            {
+                _onlinePendingMove = false;
+                _onlineStateReady = false;
+            }
+            if (!string.IsNullOrWhiteSpace(error))
+                _onlineStatusNotice = T("OnlineDisconnected");
+            RefreshGame();
+        });
+        client.MessageReceived += message => RunOnUi(() => ProcessOnlineMessage(client, message));
+        _subtitleLabel.Text = GetOnlineRoomSubtitle();
+        RefreshGame();
+        client.Start();
+    }
+
+    private async void LeaveOnlineMatch()
+    {
+        OnlineChessClient? client = _onlineClient;
+        _onlineClient = null;
+        _onlineMode = false;
+        _onlineConnected = false;
+        _onlineStateReady = false;
+        _onlineSeat = null;
+        _onlinePendingMove = false;
+        _onlineFinished = false;
+        _onlineOpponentJoined = false;
+        _onlineExpectedMoveCount = 0;
+        _pendingOnlineMove = null;
+        _onlineRoomCode = "";
+        _onlineStatusNotice = null;
+        StartNewGame();
+        if (client is not null)
+            await client.DisposeAsync();
+    }
+
+    private void ProcessOnlineMessage(OnlineChessClient client, string message)
+    {
+        if (!ReferenceEquals(_onlineClient, client))
+            return;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(message);
+            JsonElement root = document.RootElement;
+            string? type = root.TryGetProperty("type", out JsonElement typeValue) ? typeValue.GetString() : null;
+            if (type == "welcome")
+            {
+                _onlineSeat = root.TryGetProperty("seat", out JsonElement seatValue) ? (seatValue.GetString() switch
+                {
+                    "white" => Side.White,
+                    "black" => Side.Black,
+                    _ => null
+                }) : null;
+                if (root.TryGetProperty("token", out JsonElement tokenValue) && tokenValue.GetString() is string token)
+                {
+                    client.SetToken(token);
+                    ChessGamePreferences.SaveRoomToken(_onlineRoomCode, token);
+                }
+                if (root.TryGetProperty("state", out JsonElement welcomeState))
+                    LoadOnlineState(welcomeState);
+            }
+            else if (type == "state" && root.TryGetProperty("state", out JsonElement state))
+            {
+                LoadOnlineState(state);
+            }
+            else if (type == "error")
+            {
+                _onlinePendingMove = false;
+                _pendingOnlineMove = null;
+                _onlineExpectedMoveCount = 0;
+                _onlineStatusNotice = T("OnlineMoveRejected");
+                RefreshGame();
+            }
+            else if (type == "presence" && root.TryGetProperty("seat", out JsonElement presenceSeat) &&
+                     presenceSeat.GetString() != (_onlineSeat == Side.White ? "white" : "black"))
+            {
+                RefreshGame();
+            }
+        }
+        catch (JsonException)
+        {
+            _onlineStateReady = false;
+            _onlineStatusNotice = T("OnlineSyncError");
+            RefreshGame();
+        }
+        catch (InvalidOperationException)
+        {
+            _onlineStateReady = false;
+            _onlineStatusNotice = T("OnlineSyncError");
+            RefreshGame();
+        }
+    }
+
+    private void LoadOnlineState(JsonElement state)
+    {
+        if (!state.TryGetProperty("moves", out JsonElement movesValue) || movesValue.ValueKind != JsonValueKind.Array)
+            return;
+        string[] encodedMoves = movesValue.EnumerateArray().Select(move => move.GetString() ?? "").ToArray();
+        int oldMoveCount = _playedMoves.Count;
+        _engine.Reset();
+        _playedMoves.Clear();
+        _lastMove = null;
+        _lastOpponentMove = null;
+        _selectedSquare = null;
+        _legalTargets.Clear();
+        Piece captureToAnimate = default;
+        Square? captureSquare = null;
+
+        for (int index = 0; index < encodedMoves.Length; index++)
+        {
+            if (!TryParseOnlineMove(encodedMoves[index], out ChessMove move))
+                throw new InvalidOperationException("The server sent a malformed move.");
+            Side movingSide = _engine.SideToMove;
+            Piece capturedPiece = GetCapturedPiece(_engine, move);
+            Square capturedSquare = GetCapturedSquare(_engine, move);
+            string notation = _engine.GetMoveNotation(move);
+            _engine.Play(move);
+            GameResult result = _engine.GetResult();
+            if (result == (movingSide == Side.White ? GameResult.WhiteWinsByCheckmate : GameResult.BlackWinsByCheckmate))
+                notation += "#";
+            else if (_engine.IsInCheck(_engine.SideToMove))
+                notation += "+";
+            _playedMoves.Add(new PlayedMove(move, movingSide, notation, TimeSpan.Zero, TimeSpan.Zero));
+            _lastMove = move;
+            if (_onlineSeat.HasValue && movingSide != _onlineSeat.Value)
+                _lastOpponentMove = move;
+            if (index == encodedMoves.Length - 1 && !capturedPiece.IsEmpty)
+            {
+                captureToAnimate = capturedPiece;
+                captureSquare = capturedSquare;
+            }
+        }
+
+        _onlineFinished = state.TryGetProperty("status", out JsonElement statusValue) && statusValue.GetString() == "finished";
+        if (state.TryGetProperty("players", out JsonElement players) && _onlineSeat.HasValue)
+        {
+            string opponentKey = _onlineSeat == Side.White ? "black" : "white";
+            _onlineOpponentJoined = players.TryGetProperty(opponentKey, out JsonElement joined) && joined.GetBoolean();
+        }
+        _onlineStateReady = true;
+        _subtitleLabel.Text = GetOnlineRoomSubtitle();
+        _onlineStatusNotice = null;
+        if (_pendingOnlineMove.HasValue && encodedMoves.Length >= _onlineExpectedMoveCount)
+        {
+            _pendingOnlineMove = null;
+            _onlineExpectedMoveCount = 0;
+            _onlinePendingMove = false;
+        }
+        else if (_pendingOnlineMove.HasValue && _onlineConnected && !_onlinePendingMove)
+        {
+            _onlinePendingMove = true;
+            _ = SendOnlineMoveAsync(_pendingOnlineMove.Value);
+        }
+        _reviewSeek.Maximum = Math.Max(1, _playedMoves.Count);
+        _reviewSeek.Value = 0;
+        RefreshGame();
+        if (encodedMoves.Length > oldMoveCount && captureSquare.HasValue)
+            StartCaptureAnimation(captureSquare.Value, captureToAnimate);
+    }
+
+    private async Task SendOnlineMoveAsync(ChessMove move)
+    {
+        OnlineChessClient? client = _onlineClient;
+        if (client is null)
+            return;
+        try
+        {
+            await client.SendMoveAsync(move);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or WebSocketException)
+        {
+            RunOnUi(() =>
+            {
+                if (!ReferenceEquals(_onlineClient, client))
+                    return;
+                _onlinePendingMove = false;
+                _onlineStatusNotice = T("OnlineDisconnected");
+                RefreshGame();
+            });
+        }
+    }
+
+    private string GetOnlineRoomSubtitle()
+    {
+        string seat = _onlineSeat switch
+        {
+            Side.White => T("White"),
+            Side.Black => T("Black"),
+            _ => T("OnlineConnecting")
+        };
+        return string.Format(T("OnlineRoomSubtitle"), _onlineRoomCode, seat);
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+        try
+        {
+            if (InvokeRequired) BeginInvoke(action); else action();
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    private static bool TryParseOnlineMove(string encoded, out ChessMove move)
+    {
+        move = default;
+        if (encoded.Length is not (4 or 5) ||
+            encoded[0] is < 'a' or > 'h' || encoded[1] is < '1' or > '8' ||
+            encoded[2] is < 'a' or > 'h' || encoded[3] is < '1' or > '8')
+            return false;
+        PieceType promotion = encoded.Length == 5 ? char.ToLowerInvariant(encoded[4]) switch
+        {
+            'q' => PieceType.Queen,
+            'r' => PieceType.Rook,
+            'b' => PieceType.Bishop,
+            'n' => PieceType.Knight,
+            _ => PieceType.None
+        } : PieceType.None;
+        if (encoded.Length == 5 && promotion == PieceType.None)
+            return false;
+        move = new ChessMove(Square.Parse(encoded[..2]), Square.Parse(encoded[2..4]), promotion);
+        return true;
+    }
+
+    private static Piece GetCapturedPiece(ChessEngine engine, ChessMove move)
+    {
+        Piece target = engine.GetPiece(move.To);
+        if (!target.IsEmpty)
+            return target;
+        Piece moving = engine.GetPiece(move.From);
+        if (moving.Type == PieceType.Pawn && move.From.Column != move.To.Column)
+            return engine.GetPiece(new Square(move.From.Row, move.To.Column));
+        return default;
+    }
+
+    private static Square GetCapturedSquare(ChessEngine engine, ChessMove move)
+    {
+        if (engine.GetPiece(move.To).IsEmpty && engine.GetPiece(move.From).Type == PieceType.Pawn && move.From.Column != move.To.Column)
+            return new Square(move.From.Row, move.To.Column);
+        return move.To;
+    }
+
+    private void UpdateAutomaticOrientation()
+    {
+        if (!_autoFlipCheckBox.Checked)
+            return;
+        ChessEngine engine = DisplayEngine;
+        _isFlipped = engine.SideToMove == Side.Black;
+    }
+
+    private void StartCaptureAnimation(Square square, Piece capturedPiece)
+    {
+        _animatedCaptureSquare = square;
+        _animatedCapturePiece = capturedPiece;
+        _captureAnimationElapsed = TimeSpan.Zero;
+        _captureAnimationTimer.Start();
+        RefreshBoard();
+    }
+
+    private void StopCaptureAnimation()
+    {
+        _captureAnimationTimer.Stop();
+        _animatedCaptureSquare = null;
+        _animatedCapturePiece = default;
+        _captureAnimationElapsed = TimeSpan.Zero;
+    }
+
+    private void TickCaptureAnimation()
+    {
+        _captureAnimationElapsed += TimeSpan.FromMilliseconds(_captureAnimationTimer.Interval);
+        if (_captureAnimationElapsed.TotalMilliseconds >= 420)
+        {
+            _animatedCaptureSquare = null;
+            _animatedCapturePiece = default;
+            _captureAnimationTimer.Stop();
+        }
+        RefreshBoard();
+    }
+
     private void OnSquareClicked(Square square)
     {
-        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+        if (_isReviewing || _resignedSide.HasValue || _timeoutOccurred || _onlineFinished ||
+            (!_onlineMode && _engine.GetResult() != GameResult.Ongoing))
+            return;
+        if (_onlineMode && (!_onlineConnected || !_onlineSeat.HasValue || _onlineSeat != _engine.SideToMove || _onlinePendingMove))
             return;
 
         if (_selectedSquare.HasValue && _legalTargets.Contains(square))
@@ -527,12 +980,24 @@ internal sealed class ChessGameForm : Form
             }
 
             ChessMove move = new(_selectedSquare.Value, square, promotion);
+            Piece capturedPiece = GetCapturedPiece(_engine, move);
+            Square capturedSquare = GetCapturedSquare(_engine, move);
             string notation = _engine.GetMoveNotation(move);
             Side movingSide = _engine.SideToMove;
+            if (_onlineMode)
+            {
+                _onlinePendingMove = true;
+                _onlineExpectedMoveCount = _playedMoves.Count + 1;
+                _selectedSquare = null;
+                _legalTargets.Clear();
+                RefreshGame();
+                _ = SendOnlineMoveAsync(move);
+                return;
+            }
             if (!SettleClockBeforeMove(movingSide))
                 return;
-            TimeSpan whiteBefore = _whiteRemaining;
-            TimeSpan blackBefore = _blackRemaining;
+            TimeSpan whiteBefore = _turnStartWhiteRemaining;
+            TimeSpan blackBefore = _turnStartBlackRemaining;
             _engine.Play(move);
             GameResult result = _engine.GetResult();
             if (result == (movingSide == Side.White ? GameResult.WhiteWinsByCheckmate : GameResult.BlackWinsByCheckmate))
@@ -549,6 +1014,8 @@ internal sealed class ChessGameForm : Form
             else
                 StopClock();
             RefreshGame();
+            if (!capturedPiece.IsEmpty)
+                StartCaptureAnimation(capturedSquare, capturedPiece);
             return;
         }
 
@@ -623,17 +1090,25 @@ internal sealed class ChessGameForm : Form
 
     private void RefreshGame()
     {
+        UpdateAutomaticOrientation();
         RefreshBoard();
         RefreshMoveList();
         ChessEngine shownEngine = DisplayEngine;
         GameResult result = shownEngine.GetResult();
-        bool over = !_isReviewing && (_resignedSide.HasValue || _timeoutWinner.HasValue || result != GameResult.Ongoing);
-        _undoButton.Enabled = !_isReviewing && (_engine.UndoCount > 0 || _resignedSide.HasValue || (_timeoutWinner.HasValue && _playedMoves.Count > 0));
-        _resignButton.Enabled = !_isReviewing && !over;
-        _reviewButton.Enabled = _isReviewing || _playedMoves.Count > 0;
+        bool over = !_isReviewing && (_resignedSide.HasValue || _timeoutOccurred ||
+            (_onlineMode ? _onlineFinished : result != GameResult.Ongoing));
+        bool canReview = !_onlineMode || _onlineFinished;
+        bool canPlay = !_isReviewing && !over && (!_onlineMode || (_onlineConnected && _onlineStateReady && _onlineSeat == _engine.SideToMove && !_onlinePendingMove));
+        _undoButton.Enabled = !_onlineMode && !_isReviewing && (_engine.UndoCount > 0 || _resignedSide.HasValue || (_timeoutOccurred && _playedMoves.Count > 0));
+        _resignButton.Enabled = !_onlineMode && !_isReviewing && !over;
+        _reviewButton.Enabled = _isReviewing || (canReview && _playedMoves.Count > 0);
         _reviewButton.Text = T(_isReviewing ? "ExitReview" : "Review");
+        _newGameButton.Text = T("NewGame");
+        _newGameButton.Enabled = !_onlineMode;
+        _onlineButton.Text = T(_onlineMode ? "LeaveOnline" : "Online");
+        _timeControlSelector.Enabled = !_onlineMode;
         foreach (ChessSquareButton button in _squares)
-            button.Enabled = !_isReviewing && !over;
+            button.Enabled = canPlay;
 
         if (_isReviewing)
         {
@@ -643,6 +1118,12 @@ internal sealed class ChessGameForm : Form
             _sideBadge.BackColor = Color.FromArgb(51, 66, 61);
             _sideBadge.ForeColor = Color.FromArgb(197, 217, 193);
         }
+        else if (_onlineMode && _onlineFinished)
+        {
+            _turnLabel.Text = T("GameOver");
+            _statusLabel.Text = T("OnlineGameEnded");
+            SetGameOverBadge();
+        }
         else if (_resignedSide.HasValue)
         {
             Side winner = Opposite(_resignedSide.Value);
@@ -650,7 +1131,7 @@ internal sealed class ChessGameForm : Form
             _statusLabel.Text = T("Resigned");
             SetGameOverBadge();
         }
-        else if (_timeoutWinner.HasValue)
+        else if (_timeoutOccurred)
         {
             if (_timeoutIsDraw)
             {
@@ -664,26 +1145,23 @@ internal sealed class ChessGameForm : Form
             }
             SetGameOverBadge();
         }
-        else if (result == GameResult.Ongoing)
+        else if (result == GameResult.Ongoing || _onlineMode)
         {
             _turnLabel.Text = shownEngine.SideToMove == Side.White ? T("WhiteToMove") : T("BlackToMove");
-            _statusLabel.Text = shownEngine.IsInCheck(shownEngine.SideToMove) ? T("Check") : T("YourTurn");
-            _sideBadge.Text = shownEngine.SideToMove == Side.White ? T("White") : T("Black");
-            _sideBadge.BackColor = shownEngine.SideToMove == Side.White ? Color.FromArgb(221, 213, 194) : Color.FromArgb(58, 68, 75);
-            _sideBadge.ForeColor = shownEngine.SideToMove == Side.White ? Color.FromArgb(50, 46, 40) : TextColor;
+            _statusLabel.Text = _onlineMode ? GetOnlineStatusText() : shownEngine.IsInCheck(shownEngine.SideToMove) ? T("Check") : T("YourTurn");
+            _sideBadge.Text = _onlineMode ? (_onlineSeat switch
+            {
+                Side.White => T("White"),
+                Side.Black => T("Black"),
+                _ => T("OnlineSpectating")
+            }) : shownEngine.SideToMove == Side.White ? T("White") : T("Black");
+            bool badgeWhite = (_onlineMode ? _onlineSeat : shownEngine.SideToMove) == Side.White;
+            _sideBadge.BackColor = badgeWhite ? Color.FromArgb(221, 213, 194) : Color.FromArgb(58, 68, 75);
+            _sideBadge.ForeColor = badgeWhite ? Color.FromArgb(50, 46, 40) : TextColor;
         }
         else
         {
-            (string title, string detail) = result switch
-            {
-                GameResult.WhiteWinsByCheckmate => (T("WhiteWins"), T("CheckmateWhite")),
-                GameResult.BlackWinsByCheckmate => (T("BlackWins"), T("CheckmateBlack")),
-                GameResult.Stalemate => (T("Draw"), T("Stalemate")),
-                GameResult.DrawByRepetition => (T("Draw"), T("DrawRepetition")),
-                GameResult.DrawByFiftyMoveRule => (T("Draw"), T("DrawFiftyMove")),
-                GameResult.DrawByInsufficientMaterial => (T("Draw"), T("DrawInsufficient")),
-                _ => (T("GameOver"), "")
-            };
+            (string title, string detail) = GetResultText(result);
             _turnLabel.Text = title;
             _statusLabel.Text = detail;
             SetGameOverBadge();
@@ -691,6 +1169,32 @@ internal sealed class ChessGameForm : Form
 
         UpdateReviewControls();
         UpdateClockDisplay();
+    }
+
+    private (string title, string detail) GetResultText(GameResult result) => result switch
+    {
+        GameResult.WhiteWinsByCheckmate => (T("WhiteWins"), T("CheckmateWhite")),
+        GameResult.BlackWinsByCheckmate => (T("BlackWins"), T("CheckmateBlack")),
+        GameResult.Stalemate => (T("Draw"), T("Stalemate")),
+        GameResult.DrawByRepetition => (T("Draw"), T("DrawRepetition")),
+        GameResult.DrawByFiftyMoveRule => (T("Draw"), T("DrawFiftyMove")),
+        GameResult.DrawByInsufficientMaterial => (T("Draw"), T("DrawInsufficient")),
+        _ => (T("GameOver"), "")
+    };
+
+    private string GetOnlineStatusText()
+    {
+        if (_onlineStatusNotice is not null)
+            return _onlineStatusNotice;
+        if (!_onlineConnected || !_onlineStateReady)
+            return T("OnlineConnecting");
+        if (!_onlineSeat.HasValue)
+            return T("OnlineSpectating");
+        if (_onlinePendingMove)
+            return T("OnlineMovePending");
+        if (!_onlineOpponentJoined)
+            return T("OnlineWaitingForPlayer");
+        return _onlineSeat == _engine.SideToMove ? T("OnlineYourTurn") : T("OnlineWaitingOpponent");
     }
 
     private void SetGameOverBadge()
@@ -713,11 +1217,21 @@ internal sealed class ChessGameForm : Form
                 bool selected = _selectedSquare == square;
                 bool isTarget = _legalTargets.Contains(square);
                 bool last = _lastMove.HasValue && (_lastMove.Value.From == square || _lastMove.Value.To == square);
+                bool opponentLast = _onlineMode && _lastOpponentMove.HasValue &&
+                    (_lastOpponentMove.Value.From == square || _lastOpponentMove.Value.To == square);
                 Color baseColor = ((displayRow + displayColumn) % 2 == 0) ? LightSquare : DarkSquare;
-                button.BackColor = selected ? SelectedSquare : isTarget ? TargetSquare : last ? Blend(baseColor, Color.FromArgb(201, 191, 107), .34F) : baseColor;
+                button.BackColor = selected ? SelectedSquare : isTarget ? TargetSquare :
+                    opponentLast ? Blend(baseColor, Color.FromArgb(102, 190, 181), .44F) :
+                    last ? Blend(baseColor, Color.FromArgb(201, 191, 107), .34F) : baseColor;
                 button.Glyph = piece.IsEmpty ? "" : Glyph(piece);
                 button.PieceSide = piece.IsEmpty ? null : piece.Side;
                 button.ShowTargetDot = isTarget && piece.IsEmpty;
+                button.IsOpponentMoveMarker = opponentLast;
+                button.CaptureGlyph = _animatedCaptureSquare == square ? Glyph(_animatedCapturePiece) : "";
+                button.CaptureSide = _animatedCaptureSquare == square ? _animatedCapturePiece.Side : null;
+                button.CaptureProgress = _animatedCaptureSquare == square
+                    ? (float)Math.Clamp(_captureAnimationElapsed.TotalMilliseconds / 420, 0, 1)
+                    : 1F;
                 button.Invalidate();
             }
         }
@@ -748,6 +1262,7 @@ internal sealed class ChessGameForm : Form
     private void StartNewGame()
     {
         StopClock();
+        StopCaptureAnimation();
         _isReviewing = false;
         _reviewEngine = null;
         _reviewPly = 0;
@@ -762,8 +1277,10 @@ internal sealed class ChessGameForm : Form
         _selectedSquare = null;
         _legalTargets.Clear();
         _lastMove = null;
+        _lastOpponentMove = null;
         _resignedSide = null;
         _timeoutWinner = null;
+        _timeoutOccurred = false;
         _timeoutIsDraw = false;
         _reviewSeek.Maximum = 1;
         _reviewSeek.Value = 0;
@@ -774,9 +1291,10 @@ internal sealed class ChessGameForm : Form
 
     private void UndoMove()
     {
-        if (_isReviewing)
+        if (_isReviewing || _onlineMode)
             return;
         StopClock();
+        StopCaptureAnimation();
         if (_playedMoves.Count > 0 && _engine.Undo())
         {
             PlayedMove undone = _playedMoves[^1];
@@ -787,22 +1305,23 @@ internal sealed class ChessGameForm : Form
         }
         _resignedSide = null;
         _timeoutWinner = null;
+        _timeoutOccurred = false;
         _timeoutIsDraw = false;
         _selectedSquare = null;
         _legalTargets.Clear();
         if (_engine.GetResult() == GameResult.Ongoing)
-            StartClockForCurrentTurn();
+            StartClockForCurrentTurn(captureTurnStart: _playedMoves.Count > 0);
         RefreshGame();
     }
 
     private void Resign()
     {
-        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+        if (_isReviewing || _onlineMode || _resignedSide.HasValue || _timeoutOccurred || _engine.GetResult() != GameResult.Ongoing)
             return;
         string sideName = _engine.SideToMove == Side.White ? T("White") : T("Black");
         if (MessageBox.Show(this, string.Format(T("ResignPrompt"), sideName), T("ResignTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
-        if (_timeoutWinner.HasValue || !SettleClockBeforeMove(_engine.SideToMove))
+        if (_timeoutOccurred || !SettleClockBeforeMove(_engine.SideToMove))
             return;
         _resignedSide = _engine.SideToMove;
         StopClock();
@@ -813,13 +1332,18 @@ internal sealed class ChessGameForm : Form
 
     private static Side Opposite(Side side) => side == Side.White ? Side.Black : Side.White;
 
-    private void StartClockForCurrentTurn()
+    private void StartClockForCurrentTurn(bool captureTurnStart = true)
     {
-        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+        if (_onlineMode || _isReviewing || _resignedSide.HasValue || _timeoutOccurred || _engine.GetResult() != GameResult.Ongoing)
         {
             StopClock();
             UpdateClockDisplay();
             return;
+        }
+        if (captureTurnStart)
+        {
+            _turnStartWhiteRemaining = _whiteRemaining;
+            _turnStartBlackRemaining = _blackRemaining;
         }
         _turnClock.Restart();
         _clockTimer.Start();
@@ -834,6 +1358,9 @@ internal sealed class ChessGameForm : Form
 
     private bool SettleClockBeforeMove(Side side)
     {
+        if (_timeoutOccurred)
+            return false;
+
         TimeSpan remaining = CurrentRemaining(side);
         SetRemaining(side, remaining);
         _turnClock.Reset();
@@ -848,7 +1375,7 @@ internal sealed class ChessGameForm : Form
     private TimeSpan CurrentRemaining(Side side)
     {
         TimeSpan stored = side == Side.White ? _whiteRemaining : _blackRemaining;
-        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.SideToMove != side)
+        if (_onlineMode || _isReviewing || _resignedSide.HasValue || _timeoutOccurred || _engine.SideToMove != side)
             return stored;
         return stored - _turnClock.Elapsed;
     }
@@ -866,7 +1393,7 @@ internal sealed class ChessGameForm : Form
 
     private void TickClock()
     {
-        if (_isReviewing || _resignedSide.HasValue || _timeoutWinner.HasValue || _engine.GetResult() != GameResult.Ongoing)
+        if (_isReviewing || _resignedSide.HasValue || _timeoutOccurred || _engine.GetResult() != GameResult.Ongoing)
         {
             UpdateClockDisplay();
             return;
@@ -880,45 +1407,80 @@ internal sealed class ChessGameForm : Form
 
     private void HandleTimeout(Side flaggedSide)
     {
+        if (_timeoutOccurred)
+            return;
+
+        _timeoutOccurred = true;
         SetRemaining(flaggedSide, TimeSpan.Zero);
         Side candidate = Opposite(flaggedSide);
         _timeoutIsDraw = !HasMatingPotential(candidate, flaggedSide);
         _timeoutWinner = _timeoutIsDraw ? null : candidate;
-        if (_timeoutIsDraw)
-            _timeoutWinner = candidate; // Non-null also marks a completed game; _timeoutIsDraw controls the displayed result.
         StopClock();
         RefreshGame();
     }
 
     private bool HasMatingPotential(Side attacker, Side defender)
     {
+        if (_engine.GetResult() == GameResult.DrawByInsufficientMaterial)
+            return false;
+
         List<PieceType> attackingPieces = [];
+        HashSet<int> attackingBishopSquareColors = [];
         bool defenderHasNonKingPiece = false;
         for (int row = 0; row < 8; row++)
             for (int column = 0; column < 8; column++)
             {
-                Piece piece = _engine.GetPiece(new Square(row, column));
+                Square square = new(row, column);
+                Piece piece = _engine.GetPiece(square);
                 if (piece.IsEmpty || piece.Type == PieceType.King)
                     continue;
-                if (piece.Side == attacker) attackingPieces.Add(piece.Type);
-                else if (piece.Side == defender) defenderHasNonKingPiece = true;
+                if (piece.Side == attacker)
+                {
+                    attackingPieces.Add(piece.Type);
+                    if (piece.Type == PieceType.Bishop)
+                        attackingBishopSquareColors.Add((square.Row + square.Column) % 2);
+                }
+                else if (piece.Side == defender)
+                    defenderHasNonKingPiece = true;
             }
+
         if (attackingPieces.Any(type => type is PieceType.Pawn or PieceType.Rook or PieceType.Queen))
             return true;
         int minorCount = attackingPieces.Count(type => type is PieceType.Bishop or PieceType.Knight);
-        return minorCount >= 2 || (minorCount == 1 && defenderHasNonKingPiece);
+        if (minorCount == 0)
+            return false;
+        if (defenderHasNonKingPiece)
+            return true;
+        if (minorCount == 1)
+            return false;
+
+        // Bishops on one square color cannot mate a lone king, even with several bishops.
+        if (attackingPieces.All(type => type == PieceType.Bishop) && attackingBishopSquareColors.Count == 1)
+            return false;
+
+        return true;
     }
 
     private void UpdateClockDisplay()
     {
+        if (_onlineMode)
+        {
+            _whiteClockLabel.Text = "--:--";
+            _blackClockLabel.Text = "--:--";
+            if (_whiteClockCard is not null) _whiteClockCard.BackColor = Color.FromArgb(39, 48, 55);
+            if (_blackClockCard is not null) _blackClockCard.BackColor = Color.FromArgb(39, 48, 55);
+            _whiteClockLabel.ForeColor = TextColor;
+            _blackClockLabel.ForeColor = TextColor;
+            return;
+        }
         TimeSpan white = CurrentRemaining(Side.White);
         TimeSpan black = CurrentRemaining(Side.Black);
         if (white < TimeSpan.Zero) white = TimeSpan.Zero;
         if (black < TimeSpan.Zero) black = TimeSpan.Zero;
         _whiteClockLabel.Text = FormatClock(white);
         _blackClockLabel.Text = FormatClock(black);
-        bool whiteActive = !_isReviewing && !_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.SideToMove == Side.White && _engine.GetResult() == GameResult.Ongoing;
-        bool blackActive = !_isReviewing && !_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.SideToMove == Side.Black && _engine.GetResult() == GameResult.Ongoing;
+        bool whiteActive = !_isReviewing && !_resignedSide.HasValue && !_timeoutOccurred && _engine.SideToMove == Side.White && _engine.GetResult() == GameResult.Ongoing;
+        bool blackActive = !_isReviewing && !_resignedSide.HasValue && !_timeoutOccurred && _engine.SideToMove == Side.Black && _engine.GetResult() == GameResult.Ongoing;
         if (_whiteClockCard is not null) _whiteClockCard.BackColor = whiteActive ? Color.FromArgb(62, 78, 69) : Color.FromArgb(39, 48, 55);
         if (_blackClockCard is not null) _blackClockCard.BackColor = blackActive ? Color.FromArgb(62, 78, 69) : Color.FromArgb(39, 48, 55);
         _whiteClockLabel.ForeColor = white <= TimeSpan.FromSeconds(10) ? Color.FromArgb(255, 170, 148) : TextColor;
@@ -940,10 +1502,11 @@ internal sealed class ChessGameForm : Form
         {
             if (_playedMoves.Count == 0)
                 return;
-            if (!_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.GetResult() == GameResult.Ongoing &&
+            if (!_onlineMode && !_resignedSide.HasValue && !_timeoutOccurred && _engine.GetResult() == GameResult.Ongoing &&
                 !SettleClockBeforeMove(_engine.SideToMove))
                 return;
             StopClock();
+            StopCaptureAnimation();
             _isReviewing = true;
             _reviewEngine = new ChessEngine();
             SetReviewPly(requestedPly ?? _playedMoves.Count);
@@ -956,8 +1519,11 @@ internal sealed class ChessGameForm : Form
             _selectedSquare = null;
             _legalTargets.Clear();
             _lastMove = _playedMoves.Count > 0 ? _playedMoves[^1].Move : null;
-            if (!_resignedSide.HasValue && !_timeoutWinner.HasValue && _engine.GetResult() == GameResult.Ongoing)
-                StartClockForCurrentTurn();
+            _lastOpponentMove = _onlineMode && _onlineSeat.HasValue
+                ? _playedMoves.Where(move => move.Side != _onlineSeat.Value).Select(move => (ChessMove?)move.Move).LastOrDefault()
+                : null;
+            if (!_onlineMode && !_resignedSide.HasValue && !_timeoutOccurred && _engine.GetResult() == GameResult.Ongoing)
+                StartClockForCurrentTurn(captureTurnStart: false);
         }
         RefreshGame();
     }
@@ -973,6 +1539,9 @@ internal sealed class ChessGameForm : Form
         _selectedSquare = null;
         _legalTargets.Clear();
         _lastMove = _reviewPly > 0 ? _playedMoves[_reviewPly - 1].Move : null;
+        _lastOpponentMove = _onlineMode && _onlineSeat.HasValue
+            ? _playedMoves.Take(_reviewPly).Where(move => move.Side != _onlineSeat.Value).Select(move => (ChessMove?)move.Move).LastOrDefault()
+            : null;
         _syncingReviewControls = true;
         _reviewSeek.Maximum = Math.Max(1, _playedMoves.Count);
         _reviewSeek.Value = Math.Min(_reviewPly, _reviewSeek.Maximum);
@@ -1030,20 +1599,42 @@ internal sealed class ChessGameForm : Form
         protected override void OnResize(EventArgs eventArgs)
         {
             base.OnResize(eventArgs);
+            LayoutSquareBoard();
+        }
+
+        protected override void OnLayout(LayoutEventArgs layoutEventArgs)
+        {
+            base.OnLayout(layoutEventArgs);
+            LayoutSquareBoard();
+        }
+
+        private void LayoutSquareBoard()
+        {
             if (Controls.Count == 0)
                 return;
+
             Control board = Controls[0];
-            int side = Math.Max(0, Math.Min(ClientSize.Width, ClientSize.Height));
-            board.Size = new Size(side, side);
-            board.Location = new Point((ClientSize.Width - side) / 2, (ClientSize.Height - side) / 2);
+            Rectangle area = DisplayRectangle;
+            int side = Math.Max(0, Math.Min(area.Width, area.Height));
+            Rectangle squareBounds = new(
+                area.Left + (area.Width - side) / 2,
+                area.Top + (area.Height - side) / 2,
+                side,
+                side);
+            if (board.Bounds != squareBounds)
+                board.Bounds = squareBounds;
         }
     }
 
     private sealed class ChessSquareButton : Button
     {
         public string Glyph = "";
+        public string CaptureGlyph = "";
         public Side? PieceSide;
+        public Side? CaptureSide;
         public bool ShowTargetDot;
+        public bool IsOpponentMoveMarker;
+        public float CaptureProgress = 1F;
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1060,25 +1651,63 @@ internal sealed class ChessGameForm : Form
                     dotSize,
                     dotSize);
             }
-            if (Glyph.Length == 0)
+            if (Glyph.Length > 0)
+                DrawPieceGlyph(e, Glyph, PieceSide, 255, 1F, 0F);
+
+            if (CaptureGlyph.Length > 0 && CaptureProgress < 1F)
+            {
+                float progress = Math.Clamp(CaptureProgress, 0F, 1F);
+                float diameter = Math.Min(ClientSize.Width, ClientSize.Height) * (.28F + progress * .58F);
+                using Pen ring = new(Color.FromArgb((int)(150 * (1F - progress)), 255, 238, 177), Math.Max(1F, diameter * .045F));
+                e.Graphics.DrawEllipse(ring,
+                    (ClientSize.Width - diameter) / 2F,
+                    (ClientSize.Height - diameter) / 2F,
+                    diameter,
+                    diameter);
+                DrawPieceGlyph(e, CaptureGlyph, CaptureSide, (int)(255 * (1F - progress)), 1F - progress * .72F, progress * 34F);
+            }
+
+            if (IsOpponentMoveMarker)
+            {
+                Rectangle markerBounds = new(4, 4, Math.Max(0, ClientSize.Width - 9), Math.Max(0, ClientSize.Height - 9));
+                using Pen marker = new(Color.FromArgb(190, 44, 117, 112), 2.4F);
+                e.Graphics.DrawRectangle(marker, markerBounds);
+            }
+        }
+
+        private void DrawPieceGlyph(PaintEventArgs e, string glyph, Side? side, int alpha, float scale, float rotation)
+        {
+            if (alpha <= 0 || scale <= 0)
                 return;
+            GraphicsState state = e.Graphics.Save();
+            float centerX = ClientSize.Width / 2F;
+            float centerY = ClientSize.Height / 2F;
+            e.Graphics.TranslateTransform(centerX, centerY);
+            e.Graphics.RotateTransform(rotation);
+            e.Graphics.ScaleTransform(scale, scale);
+            e.Graphics.TranslateTransform(-centerX, -centerY);
 
             using Font glyphFont = new("Segoe UI Symbol", Math.Max(20F, Math.Min(ClientSize.Width, ClientSize.Height) * .62F), FontStyle.Regular, GraphicsUnit.Point);
             using GraphicsPath path = new();
             RectangleF bounds = new(ClientSize.Width * .12F, ClientSize.Height * .04F, ClientSize.Width * .76F, ClientSize.Height * .88F);
-            path.AddString(Glyph, glyphFont.FontFamily, (int)FontStyle.Regular, e.Graphics.DpiY * glyphFont.Size / 72F, bounds, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
-            bool whitePiece = PieceSide == Side.White;
-            using SolidBrush shadowBrush = new(Color.FromArgb(72, 18, 24, 25));
+            path.AddString(glyph, glyphFont.FontFamily, (int)FontStyle.Regular, e.Graphics.DpiY * glyphFont.Size / 72F, bounds,
+                new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+
+            bool whitePiece = side == Side.White;
+            using SolidBrush shadowBrush = new(Color.FromArgb((int)(alpha * .28F), 18, 24, 25));
             using GraphicsPath shadowPath = (GraphicsPath)path.Clone();
             using Matrix shadowOffset = new();
             shadowOffset.Translate(1.5F, 2F);
             shadowPath.Transform(shadowOffset);
             e.Graphics.FillPath(shadowBrush, shadowPath);
 
-            using SolidBrush fill = new(whitePiece ? Color.FromArgb(255, 252, 241) : Color.FromArgb(30, 36, 41));
-            using Pen outline = new(whitePiece ? Color.FromArgb(116, 82, 57) : Color.FromArgb(231, 218, 193), 1.8F) { LineJoin = LineJoin.Round };
+            Color fillColor = whitePiece ? Color.FromArgb(255, 252, 241) : Color.FromArgb(30, 36, 41);
+            Color outlineColor = whitePiece ? Color.FromArgb(116, 82, 57) : Color.FromArgb(231, 218, 193);
+            using SolidBrush fill = new(Color.FromArgb(alpha, fillColor));
+            using Pen outline = new(Color.FromArgb(alpha, outlineColor), 1.8F) { LineJoin = LineJoin.Round };
             e.Graphics.FillPath(fill, path);
             e.Graphics.DrawPath(outline, path);
+            e.Graphics.Restore(state);
         }
     }
 }

@@ -53,10 +53,13 @@ internal sealed class ChessGameForm : Form
     private readonly TrackBar _reviewSeek = new();
     private readonly System.Windows.Forms.Timer _clockTimer = new() { Interval = 100 };
     private readonly System.Windows.Forms.Timer _captureAnimationTimer = new() { Interval = 24 };
+    private readonly System.Windows.Forms.Timer _boardRotationTimer = new() { Interval = 16 };
     private readonly Stopwatch _turnClock = new();
+    private readonly Stopwatch _boardRotationClock = new();
     private readonly ToolTip _toolTip = new();
     private TableLayoutPanel? _rootLayout;
     private Panel? _boardHost;
+    private AspectBoard? _boardSurface;
     private TableLayoutPanel? _sidePanel;
     private Panel? _whiteClockCard;
     private Panel? _blackClockCard;
@@ -110,10 +113,15 @@ internal sealed class ChessGameForm : Form
         BuildLayout();
         _clockTimer.Tick += (_, _) => TickClock();
         _captureAnimationTimer.Tick += (_, _) => TickCaptureAnimation();
+        _boardRotationTimer.Tick += (_, _) => TickBoardRotationAnimation();
         FormClosed += async (_, _) =>
         {
             _clockTimer.Stop();
             _captureAnimationTimer.Stop();
+            _boardRotationTimer.Stop();
+            _boardRotationClock.Stop();
+            _boardSurface?.EndRotationAnimation();
+            _boardRotationTimer.Dispose();
             _turnClock.Stop();
             if (_onlineClient is not null)
                 await _onlineClient.DisposeAsync();
@@ -311,6 +319,7 @@ internal sealed class ChessGameForm : Form
         Panel boardHost = new() { Dock = DockStyle.Fill, BackColor = WindowColor, Padding = new Padding(0, 0, 26, 0) };
         _boardHost = boardHost;
         AspectBoard board = new() { Dock = DockStyle.Fill, BackColor = WindowColor, Padding = new Padding(5) };
+        _boardSurface = board;
         TableLayoutPanel boardGrid = new()
         {
             Dock = DockStyle.None,
@@ -481,10 +490,9 @@ internal sealed class ChessGameForm : Form
         StyleActionButton(_flipButton, PanelColor, TextColor);
         _flipButton.Click += (_, _) =>
         {
-            _isFlipped = !_isFlipped;
             if (_autoFlipCheckBox.Checked)
                 _autoFlipCheckBox.Checked = false;
-            RefreshBoard();
+            SetBoardOrientation(!_isFlipped);
         };
         StyleActionButton(_resignButton, PanelColor, Color.FromArgb(238, 148, 135));
         _resignButton.Click += (_, _) => Resign();
@@ -927,7 +935,50 @@ internal sealed class ChessGameForm : Form
         if (!_autoFlipCheckBox.Checked)
             return;
         ChessEngine engine = DisplayEngine;
-        _isFlipped = engine.SideToMove == Side.Black;
+        SetBoardOrientation(engine.SideToMove == Side.Black);
+    }
+
+    private void SetBoardOrientation(bool flipped)
+    {
+        if (_isFlipped == flipped)
+            return;
+
+        FinishBoardRotationAnimation();
+        Bitmap? snapshot = _boardSurface?.CaptureBoardSnapshot();
+        if (snapshot is not null)
+            _boardSurface!.BeginRotationAnimation(snapshot);
+
+        _isFlipped = flipped;
+        RefreshBoard();
+
+        if (snapshot is not null)
+        {
+            _boardRotationClock.Restart();
+            _boardRotationTimer.Start();
+        }
+    }
+
+    private void TickBoardRotationAnimation()
+    {
+        const double durationMilliseconds = 460;
+        double progress = Math.Clamp(_boardRotationClock.Elapsed.TotalMilliseconds / durationMilliseconds, 0, 1);
+        double easedProgress = progress < .5
+            ? 4 * progress * progress * progress
+            : 1 - Math.Pow(-2 * progress + 2, 3) / 2;
+        _boardSurface?.SetRotationProgress((float)easedProgress);
+
+        if (progress >= 1)
+            FinishBoardRotationAnimation();
+    }
+
+    private void FinishBoardRotationAnimation()
+    {
+        if (!_boardRotationTimer.Enabled && _boardSurface?.IsRotationAnimating != true)
+            return;
+
+        _boardRotationTimer.Stop();
+        _boardRotationClock.Stop();
+        _boardSurface?.EndRotationAnimation();
     }
 
     private void StartCaptureAnimation(Square square, Piece capturedPiece)
@@ -1596,6 +1647,102 @@ internal sealed class ChessGameForm : Form
 
     private sealed class AspectBoard : Panel
     {
+        private Bitmap? _rotationSnapshot;
+        private float _rotationProgress;
+
+        public AspectBoard()
+        {
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+        }
+
+        public bool IsRotationAnimating => _rotationSnapshot is not null;
+
+        public Bitmap? CaptureBoardSnapshot()
+        {
+            if (Controls.Count == 0)
+                return null;
+
+            Control board = Controls[0];
+            if (board.Width <= 0 || board.Height <= 0)
+                return null;
+
+            Bitmap snapshot = new(board.Width, board.Height);
+            board.DrawToBitmap(snapshot, new Rectangle(Point.Empty, snapshot.Size));
+            return snapshot;
+        }
+
+        public void BeginRotationAnimation(Bitmap snapshot)
+        {
+            EndRotationAnimation();
+            if (Controls.Count == 0)
+            {
+                snapshot.Dispose();
+                return;
+            }
+
+            _rotationSnapshot = snapshot;
+            _rotationProgress = 0;
+            Controls[0].Visible = false;
+            Invalidate();
+        }
+
+        public void SetRotationProgress(float progress)
+        {
+            if (_rotationSnapshot is null)
+                return;
+
+            _rotationProgress = Math.Clamp(progress, 0F, 1F);
+            Invalidate();
+        }
+
+        public void EndRotationAnimation()
+        {
+            if (_rotationSnapshot is null)
+                return;
+
+            _rotationSnapshot.Dispose();
+            _rotationSnapshot = null;
+            _rotationProgress = 0;
+            if (Controls.Count > 0)
+                Controls[0].Visible = true;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs eventArgs)
+        {
+            base.OnPaint(eventArgs);
+            if (_rotationSnapshot is null || Controls.Count == 0)
+                return;
+
+            Rectangle boardBounds = Controls[0].Bounds;
+            if (boardBounds.Width <= 0 || boardBounds.Height <= 0)
+                return;
+
+            float angle = _rotationProgress * 180F;
+            double radians = angle * Math.PI / 180D;
+            float cosine = (float)Math.Abs(Math.Cos(radians));
+            float sine = (float)Math.Abs(Math.Sin(radians));
+            float scale = Math.Min(
+                boardBounds.Width / (boardBounds.Width * cosine + boardBounds.Height * sine),
+                boardBounds.Height / (boardBounds.Height * cosine + boardBounds.Width * sine));
+
+            Graphics graphics = eventArgs.Graphics;
+            GraphicsState state = graphics.Save();
+            graphics.SetClip(boardBounds);
+            graphics.TranslateTransform(
+                boardBounds.Left + boardBounds.Width / 2F,
+                boardBounds.Top + boardBounds.Height / 2F);
+            graphics.RotateTransform(angle);
+            graphics.ScaleTransform(scale, scale);
+            graphics.DrawImage(_rotationSnapshot,
+                -boardBounds.Width / 2F,
+                -boardBounds.Height / 2F,
+                boardBounds.Width,
+                boardBounds.Height);
+            graphics.Restore(state);
+        }
+
         protected override void OnResize(EventArgs eventArgs)
         {
             base.OnResize(eventArgs);

@@ -14,6 +14,7 @@ let socket;
 let selected = "";
 let legal = [];
 let flipped = false;
+let boardRotationAnimating = false;
 let online = false;
 let retryTimer;
 let toastTimer;
@@ -80,7 +81,8 @@ function onState(state) {
   $("#status-indicator").classList.toggle("live", online);
   renderBoard(); renderMoves(state.moves ?? []);
 }
-function renderBoard() {
+function renderBoard(force = false) {
+  if (boardRotationAnimating && !force) return;
   boardElement.replaceChildren();
   const ranks = flipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
   const files = flipped ? "hgfedcba" : "abcdefgh";
@@ -144,7 +146,19 @@ $("#copy-button").addEventListener("click", async () => {
   const url = `${location.origin}/?room=${room}`;
   try { await navigator.clipboard.writeText(url); showToast("邀请链接已复制。"); } catch { showToast(`房间码：${room}`); }
 });
-$("#flip-button").addEventListener("click", () => { flipped = !flipped; renderBoard(); });
+$("#flip-button").addEventListener("click", () => {
+  if (boardRotationAnimating) return;
+  flipped = !flipped;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { renderBoard(); return; }
+  boardRotationAnimating = true;
+  boardElement.classList.add("is-rotating");
+});
+boardElement.addEventListener("animationend", (event) => {
+  if (event.animationName !== "board-rotate") return;
+  renderBoard(true);
+  boardRotationAnimating = false;
+  boardElement.classList.remove("is-rotating");
+});
 $("#leave-button").addEventListener("click", () => { clearTimeout(retryTimer); socket?.close(); gameView.classList.add("hidden"); lobby.classList.remove("hidden"); history.replaceState({}, "", "/"); });
 const invitedRoom = roomFromUrl();
 if (invitedRoom) { $("[data-tab=join]").click(); $("#room-input").value = invitedRoom; }

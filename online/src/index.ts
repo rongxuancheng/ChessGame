@@ -80,7 +80,7 @@ export class ChessRoom extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "error", message: "这步棋不合法" }));
       return;
     }
-    this.state.moves.push(`${data.from}${data.to}${data.promotion ?? ""}`);
+    this.state.moves.push(`${played.from}${played.to}${played.promotion ?? ""}`);
     this.state.fen = game.fen();
     this.state.status = "playing";
     if (game.isGameOver()) this.state.status = "finished";

@@ -1,164 +1,303 @@
-import { Chess } from "chess.js";
-import "./style.css";
+import { Chess } from 'chess.js';
+import { replay } from './room.mjs';
+import './style.css';
 
-const $ = (selector) => document.querySelector(selector);
-const lobby = $("#lobby");
-const gameView = $("#game");
-const boardElement = $("#board");
-const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const chess = new Chess();
-const glyphs = { w: { k: "♔", q: "♕", r: "♖", b: "♗", n: "♘", p: "♙" }, b: { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" } };
-let room = "";
-let seat = "spectator";
-let socket;
-let selected = "";
-let legal = [];
-let flipped = false;
-let boardRotationAnimating = false;
-let online = false;
-let retryTimer;
-let toastTimer;
-
-function roomFromUrl() { return new URL(location.href).searchParams.get("room")?.toUpperCase() ?? ""; }
-function makeRoom() { return Array.from({ length: 6 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join(""); }
-function savedToken() { return localStorage.getItem(`chess-room:${room}`) ?? ""; }
-function setToken(token) { if (token) localStorage.setItem(`chess-room:${room}`, token); }
-function showToast(message) {
-  const toast = $("#toast"); toast.textContent = message; toast.classList.add("visible");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => toast.classList.remove("visible"), 2400);
+const $ = s => document.querySelector(s);
+const glyph = { w: { k:'♔', q:'♕', r:'♖', b:'♗', n:'♘', p:'♙' }, b: { k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟' } };
+const names = { ai:'人机对战', local:'双人同屏', cloud:'云端联机', lan:'局域网' };
+const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+let mode = 'ai', game = new Chess(), active = false, flipped = false, selected = '', legal = [];
+let human = 'w', level = 'medium', worker, socket, retry, room = '', seat = 'spectator', state, pending = false;
+let review = null, ended = '', localOffer = '', serverOffset = 0, connection = false, generation = 0, toastTimer;
+let motion = localStorage.getItem('studio-motion') !== 'off';
+function applyMotion() {
+  document.documentElement.classList.toggle('no-motion', !motion);
+  $('#motion-toggle').textContent = motion ? '✦ 动效开启' : '动效关闭';
+  $('#motion-toggle').setAttribute('aria-pressed', String(motion));
 }
-function setLobbyError(message) { $("#lobby-error").textContent = message; }
-function connect(roomCode, displayName) {
-  room = roomCode.toUpperCase();
-  if (!/^[A-HJ-NP-Z2-9]{6}$/.test(room)) { setLobbyError("请输入有效的 6 位房间码。"); return; }
-  sessionStorage.setItem("chess-name", displayName.trim() || "玩家");
-  history.replaceState({}, "", `/?room=${room}`);
-  lobby.classList.add("hidden"); gameView.classList.remove("hidden");
-  $("#room-code").textContent = room;
-  $("#self-name").textContent = sessionStorage.getItem("chess-name");
-  $("#invite-note").textContent = `邀请链接已准备好 · ${room}`;
-  renderBoard();
-  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  const query = new URLSearchParams({ room });
-  const token = savedToken(); if (token) query.set("token", token);
-  socket = new WebSocket(`${scheme}//${location.host}/ws?${query}`);
-  socket.addEventListener("open", () => { online = true; $("#game-status").textContent = "已连接，等待对手"; });
-  socket.addEventListener("message", (event) => onServerMessage(JSON.parse(event.data)));
-  socket.addEventListener("close", () => {
-    online = false;
-    if (!gameView.classList.contains("hidden")) {
-      $("#game-status").textContent = "连接中断，正在重连…";
-      clearTimeout(retryTimer); retryTimer = setTimeout(() => connect(room, sessionStorage.getItem("chess-name") || "玩家"), 1600);
-    }
+applyMotion();
+$('#motion-toggle').onclick = () => { motion = !motion; localStorage.setItem('studio-motion', motion ? 'on' : 'off'); applyMotion(); };
+function toast(text) {
+  $('#toast').textContent = text; $('#toast').classList.add('visible');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 2500);
+}
+const isNetwork = () => mode === 'cloud' || mode === 'lan';
+const validRoom = code => /^[A-HJ-NP-Z2-9]{6}$/.test(code);
+function makeRoom() {
+  const bytes = crypto.getRandomValues(new Uint32Array(6));
+  return Array.from(bytes, n => alphabet[n % alphabet.length]).join('');
+}
+function chooseMode(value) {
+  mode = value;
+  document.querySelectorAll('.mode').forEach(b => {
+    b.classList.toggle('active', b.dataset.mode === mode); b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   });
-  socket.addEventListener("error", () => { $("#game-status").textContent = "连接失败，正在重试…"; });
+  $('#local-settings').classList.toggle('hidden', isNetwork());
+  $('#network-settings').classList.toggle('hidden', !isNetwork());
+  $('#level-wrap').classList.toggle('hidden', mode !== 'ai');
+  $('#side-wrap').classList.toggle('hidden', mode !== 'ai');
+  $('#network-hint').textContent = mode === 'cloud' ? '通过当前站点的云端服务创建或加入棋室。' :
+    '房主运行 npm run lan 后，所有玩家打开终端显示的局域网地址，再创建或加入棋室。';
+  $('#form-error').textContent = '';
 }
-function onServerMessage(message) {
-  if (message.type === "welcome") {
-    seat = message.seat;
-    setToken(message.token);
-    $("#self-name").textContent = `${sessionStorage.getItem("chess-name")} · ${seat === "white" ? "白方" : seat === "black" ? "黑方" : "观战"}`;
-    if (seat === "spectator") showToast("房间已满，你以观战身份加入。");
-    onState(message.state);
-  } else if (message.type === "state") onState(message.state);
-  else if (message.type === "presence") {
-    if (message.seat !== seat) $("#opponent-state").textContent = message.connected ? "在线" : "暂时离线，等待重连";
-  } else if (message.type === "error") showToast(message.message);
+document.querySelectorAll('.mode').forEach(b => b.onclick = () => chooseMode(b.dataset.mode));
+chooseMode('ai');
+const mini = $('#mini-board');
+const initial = new Chess().board();
+initial.forEach((row, r) => row.forEach((p, c) => {
+  const cell = document.createElement('span'); cell.className = 'mini-cell'; cell.textContent = p ? glyph[p.color][p.type] : ''; mini.append(cell);
+}));
+function resetTransient() {
+  selected = ''; legal = []; review = null; ended = ''; localOffer = ''; pending = false;
 }
-function onState(state) {
-  try { chess.load(state.fen); } catch { showToast("收到无法识别的棋局状态。"); return; }
-  selected = ""; legal = [];
-  const opponentSeat = seat === "white" ? "black" : "white";
-  const opponentJoined = Boolean(state.players?.[opponentSeat]);
-  $("#opponent-name").textContent = opponentJoined ? (opponentSeat === "white" ? "白方玩家" : "黑方玩家") : "等待对手";
-  $("#opponent-state").textContent = opponentJoined ? "已加入棋室" : "分享房间码邀请对手";
-  const myTurn = (chess.turn() === "w" && seat === "white") || (chess.turn() === "b" && seat === "black");
-  $("#game-status").textContent = state.status === "finished" ? (chess.isCheckmate() ? "将死 · 对局结束" : "对局结束") : opponentJoined ? (myTurn ? "轮到你走棋" : "等待对方走棋") : "等待对手加入";
-  $("#turn-status").textContent = chess.turn() === "w" ? "白方行棋" : "黑方行棋";
-  $("#self-state").textContent = seat === "spectator" ? "观战中" : myTurn ? "轮到你" : "等待对手";
-  $("#self-turn").classList.toggle("active", myTurn && opponentJoined);
-  $("#opponent-turn").classList.toggle("active", !myTurn && opponentJoined);
-  $("#status-indicator").classList.toggle("live", online);
-  renderBoard(); renderMoves(state.moves ?? []);
+function showGame() {
+  active = true; $('#lobby').classList.add('hidden'); $('#game').classList.remove('hidden');
+  $('#game-mode').textContent = names[mode].toUpperCase();
+  $('#room-card').classList.toggle('hidden', !isNetwork()); $('#room-code').textContent = room;
+  render();
 }
-function renderBoard(force = false) {
-  if (boardRotationAnimating && !force) return;
-  boardElement.replaceChildren();
-  const ranks = flipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
-  const files = flipped ? "hgfedcba" : "abcdefgh";
-  const board = chess.board();
-  for (let displayRow = 0; displayRow < 8; displayRow++) for (let displayColumn = 0; displayColumn < 8; displayColumn++) {
-    const rank = ranks[displayRow], file = files[displayColumn], square = `${file}${rank}`;
-    const rowIndex = 8 - rank, colIndex = file.charCodeAt(0) - 97;
-    const piece = board[rowIndex][colIndex];
-    const button = document.createElement("button");
-    button.className = `square ${(displayRow + displayColumn) % 2 ? "dark" : "light"}`;
-    button.setAttribute("role", "gridcell"); button.setAttribute("aria-label", `${square}${piece ? ` ${piece.color === "w" ? "白" : "黑"}${piece.type}` : ""}`);
-    if (selected === square) button.classList.add("selected");
-    if (legal.some((move) => move.to === square)) button.classList.add(piece ? "capture-target" : "move-target");
-    if (piece) { const span = document.createElement("span"); span.className = `piece ${piece.color === "w" ? "white-piece" : "black-piece"}`; span.textContent = glyphs[piece.color][piece.type]; button.append(span); }
-    if (displayColumn === 0) { const label = document.createElement("span"); label.className = "coordinate rank"; label.textContent = rank; button.append(label); }
-    if (displayRow === 7) { const label = document.createElement("span"); label.className = "coordinate file"; label.textContent = file; button.append(label); }
-    button.addEventListener("click", () => onSquareClick(square)); boardElement.append(button);
-  }
+function startLocal() {
+  stopAI(); resetTransient(); game = new Chess(); state = null;
+  level = $('#level').value; human = $('#side').value;
+  if (human === 'random') human = Math.random() < .5 ? 'w' : 'b';
+  flipped = mode === 'ai' && human === 'b'; showGame(); scheduleAI();
 }
-function onSquareClick(square) {
-  if (!online || !socket || socket.readyState !== WebSocket.OPEN || seat === "spectator") return;
-  const expected = seat === "white" ? "w" : "b";
-  if (chess.turn() !== expected) return;
-  const chosen = legal.find((move) => move.to === square);
-  if (selected && chosen) {
-    const promotions = legal.filter((move) => move.from === selected && move.to === square && move.promotion);
+$('#start-local').onclick = startLocal;
+$('#room-input').oninput = e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, ''); };
+$('#create-room').onclick = () => connect(makeRoom(), 'create');
+$('#join-room').onclick = () => {
+  const code = $('#room-input').value.trim();
+  if (!validRoom(code)) { $('#form-error').textContent = '请输入有效的 6 位房间码。'; return; }
+  connect(code, 'join');
+};
+let initialIntent = '';
+function connect(code, intent) {
+  stopAI(); resetTransient(); room = code; state = null; game = new Chess(); seat = 'spectator'; connection = false;
+  initialIntent = intent; flipped = false; generation++; showGame(); openSocket(generation);
+}
+function openSocket(id) {
+  if (!active || id !== generation) return;
+  const url = new URL('/ws', location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('room', room);
+  if (initialIntent) url.searchParams.set('intent', initialIntent);
+  const key = `studio-seat:${location.origin}:${room}`;
+  const token = sessionStorage.getItem(key); if (token) url.searchParams.set('token', token);
+  const current = socket = new WebSocket(url);
+  current.onopen = () => { if (id === generation) { connection = true; render(); } };
+  current.onmessage = event => {
+    if (id !== generation) return;
+    let msg; try { msg = JSON.parse(event.data); } catch { return; }
+    if (msg.type === 'welcome') {
+      initialIntent = '';
+      seat = msg.seat; if (seat !== 'spectator') sessionStorage.setItem(key, msg.token);
+      flipped = seat === 'black'; sync(msg.state);
+    } else if (msg.type === 'fatal') {
+      active = false; generation++; clearTimeout(retry); current.close();
+      $('#game').classList.add('hidden'); $('#lobby').classList.remove('hidden');
+      $('#form-error').textContent = msg.message;
+    } else if (msg.type === 'state') sync(msg.state);
+    else if (msg.type === 'error') { pending = false; toast(msg.message); render(); }
+  };
+  current.onclose = event => {
+    if (id !== generation || !active) return;
+    connection = false; pending = false;
+    if (event.reason === 'Reconnected') { toast('此座位已在另一连接中打开'); render(); return; }
+    render(); clearTimeout(retry); retry = setTimeout(() => openSocket(id), 2000);
+  };
+  current.onerror = () => { /* close handles retry */ };
+}
+function sync(next) {
+  if (!next || (state && next.revision < state.revision)) return;
+  const before = state?.moves ?? [];
+  state = next; serverOffset = (next.serverNow || Date.now()) - Date.now();
+  try { game = replay(next.moves); } catch { toast('棋局记录无法读取'); return; }
+  pending = false; selected = ''; legal = []; review = null;
+  const last = next.moves.length > before.length ? next.moves.at(-1) : null;
+  render(last);
+}
+function send(data) {
+  if (!connection || socket?.readyState !== WebSocket.OPEN) { toast('连接已中断'); return false; }
+  socket.send(JSON.stringify(data)); pending = true; return true;
+}
+function stopAI() { if (worker) { worker.terminate(); worker = null; } }
+function scheduleAI() {
+  stopAI();
+  if (!active || mode !== 'ai' || ended || game.isGameOver() || game.turn() === human) return;
+  const current = worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
+  current.onmessage = ({ data }) => {
+    if (worker !== current) return;
+    stopAI();
+    if (data && active && mode === 'ai' && !ended && game.turn() !== human) {
+      try { const m = game.move(data); resetSelection(); render(m.from + m.to + (m.promotion || '')); }
+      catch { toast('电脑走棋失败，请重新开始'); }
+    }
+  };
+  current.onerror = () => { if (worker === current) { stopAI(); toast('电脑计算失败，请重新开始'); render(); } };
+  current.postMessage({ moves: coordinates(), level }); renderStatus();
+}
+function coordinates() { return game.history({ verbose: true }).map(m => m.from + m.to + (m.promotion || '')); }
+function resetSelection() { selected = ''; legal = []; }
+function canMove() {
+  if (!active || review !== null || ended || game.isGameOver() || pending) return false;
+  if (mode === 'ai') return game.turn() === human && !worker;
+  if (isNetwork()) return connection && state?.status === 'playing' && seat !== 'spectator' && game.turn() === (seat === 'white' ? 'w' : 'b');
+  return true;
+}
+async function promote(color) {
+  const dialog = $('#promotion'), options = $('.promotion-options'); options.replaceChildren();
+  return new Promise(resolve => {
+    for (const type of ['q','r','b','n']) {
+      const b = document.createElement('button'); b.className = 'secondary'; b.textContent = glyph[color][type]; b.setAttribute('aria-label', type);
+      b.onclick = () => { dialog.close(); resolve(type); }; options.append(b);
+    }
+    dialog.oncancel = () => resolve(null); dialog.showModal();
+  });
+}
+async function squareClick(square) {
+  if (!canMove()) return;
+  if (selected && legal.some(m => m.to === square)) {
+    const options = legal.filter(m => m.to === square), from = selected;
     let promotion;
-    if (promotions.length) { const choice = (prompt("升变棋子：输入 q（后）、r（车）、b（象）或 n（马）", "q") || "q").toLowerCase(); promotion = ["q", "r", "b", "n"].includes(choice) ? choice : "q"; }
-    socket.send(JSON.stringify({ type: "move", from: selected, to: square, ...(promotion ? { promotion } : {}) }));
-    selected = ""; legal = []; renderBoard(); return;
+    if (options.some(m => m.promotion)) { promotion = await promote(game.turn()); if (!promotion || !canMove()) return; }
+    const move = { from, to: square, ...(promotion ? { promotion } : {}) };
+    resetSelection();
+    if (isNetwork()) { send({ type: 'move', ...move, revision: state.revision }); render(); }
+    else {
+      try { const m = game.move(move); localOffer = ''; render(m.from + m.to + (m.promotion || '')); scheduleAI(); }
+      catch { render(); }
+    }
+    return;
   }
-  const piece = chess.get(square);
-  if (piece?.color === expected) { selected = square; legal = chess.moves({ square, verbose: true }); }
-  else { selected = ""; legal = []; }
+  const piece = game.get(square);
+  if (piece?.color === game.turn()) { selected = square; legal = game.moves({ square, verbose: true }); }
+  else resetSelection();
   renderBoard();
 }
-function renderMoves(moves) {
-  const container = $("#move-list");
-  $("#move-count").textContent = `${moves.length} 步`;
-  if (!moves.length) { container.innerHTML = '<div class="empty-moves">棋局开始后，走棋记录会显示在这里。</div>'; return; }
-  container.replaceChildren();
-  for (let i = 0; i < moves.length; i += 2) {
-    const row = document.createElement("div"); row.className = "move-row";
-    const number = document.createElement("span"); number.className = "move-number"; number.textContent = `${Math.floor(i / 2) + 1}.`;
-    const white = document.createElement("span"); white.textContent = moves[i].slice(0, 4);
-    const black = document.createElement("span"); black.textContent = moves[i + 1]?.slice(0, 4) ?? "";
-    row.append(number, white, black); container.append(row);
-  }
-  container.scrollTop = container.scrollHeight;
+function displayGame() {
+  if (review === null) return game;
+  return replay(coordinates().slice(0, review));
 }
-
-document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => {
-  document.querySelectorAll(".tab").forEach((item) => item.classList.toggle("active", item === tab));
-  $("#create-pane").classList.toggle("hidden", tab.dataset.tab !== "create");
-  $("#join-pane").classList.toggle("hidden", tab.dataset.tab !== "join");
-}));
-$("#create-button").addEventListener("click", () => { setLobbyError(""); connect(makeRoom(), $("#create-name").value); });
-$("#join-button").addEventListener("click", () => { setLobbyError(""); connect($("#room-input").value.trim(), $("#join-name").value); });
-$("#room-input").addEventListener("input", (event) => { event.target.value = event.target.value.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, ""); });
-$("#copy-button").addEventListener("click", async () => {
-  const url = `${location.origin}/?room=${room}`;
-  try { await navigator.clipboard.writeText(url); showToast("邀请链接已复制。"); } catch { showToast(`房间码：${room}`); }
-});
-$("#flip-button").addEventListener("click", () => {
-  if (boardRotationAnimating) return;
-  flipped = !flipped;
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { renderBoard(); return; }
-  boardRotationAnimating = true;
-  boardElement.classList.add("is-rotating");
-});
-boardElement.addEventListener("animationend", (event) => {
-  if (event.animationName !== "board-rotate") return;
-  renderBoard(true);
-  boardRotationAnimating = false;
-  boardElement.classList.remove("is-rotating");
-});
-$("#leave-button").addEventListener("click", () => { clearTimeout(retryTimer); socket?.close(); gameView.classList.add("hidden"); lobby.classList.remove("hidden"); history.replaceState({}, "", "/"); });
-const invitedRoom = roomFromUrl();
-if (invitedRoom) { $("[data-tab=join]").click(); $("#room-input").value = invitedRoom; }
+function renderBoard(last) {
+  const board = $('#board'), shown = displayGame(); board.replaceChildren();
+  const files = flipped ? 'hgfedcba' : 'abcdefgh', ranks = flipped ? '12345678' : '87654321';
+  const previous = review === null ? coordinates().at(-1) : coordinates()[review - 1];
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+    const square = files[c] + ranks[r], piece = shown.get(square), b = document.createElement('button');
+    b.className = `square ${(r+c)%2 ? 'dark' : 'light'}`;
+    b.setAttribute('role', 'gridcell'); b.setAttribute('aria-label', `${square} ${piece ? (piece.color === 'w' ? '白' : '黑') + piece.type : ''}`);
+    if (previous && (previous.slice(0,2) === square || previous.slice(2,4) === square)) b.classList.add('last');
+    if (review === null && selected === square) b.classList.add('selected');
+    if (review === null && legal.some(m => m.to === square)) b.classList.add(piece ? 'capture' : 'target');
+    if (piece) { const p = document.createElement('span'); p.className = `piece ${piece.color}`; p.textContent = glyph[piece.color][piece.type]; b.append(p); }
+    if (!c) { const x = document.createElement('span'); x.className = 'coordinate rank'; x.textContent = ranks[r]; b.append(x); }
+    if (r === 7) { const x = document.createElement('span'); x.className = 'coordinate file'; x.textContent = files[c]; b.append(x); }
+    b.dataset.square = square; b.onclick = () => squareClick(square); board.append(b);
+  }
+  if (last && motion && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const from = board.querySelector(`[data-square="${last.slice(0,2)}"]`);
+    const to = board.querySelector(`[data-square="${last.slice(2,4)}"] .piece`);
+    if (from && to) {
+      const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
+      to.animate([{ transform: `translate(${a.left + a.width/2 - b.left - b.width/2}px,${a.top + a.height/2 - b.top - b.height/2}px) scale(1.08)` },
+        { transform: 'translate(0,0) scale(1)' }], { duration: 210, easing: 'cubic-bezier(.2,.75,.25,1)' });
+    }
+  }
+}
+function resultText() {
+  if (ended) return ended;
+  if (state?.status === 'finished' && state.reason) {
+    const [kind, side] = state.reason.split(':'); const color = side === 'white' ? '白方' : '黑方';
+    return ({ mate: `${color}被将死`, resign: `${color}认输`, timeout: `${color}超时`, agreement: '双方同意和棋', stalemate: '逼和', repetition: '三次重复局面', material: '子力不足和棋', fifty: '五十回合和棋' })[kind] || '对局结束';
+  }
+  if (game.isCheckmate()) return `${game.turn() === 'w' ? '黑方' : '白方'}将死获胜`;
+  if (game.isStalemate()) return '逼和';
+  if (game.isThreefoldRepetition()) return '三次重复局面 · 和棋';
+  if (game.isInsufficientMaterial()) return '子力不足 · 和棋';
+  if (game.isDraw()) return '和棋';
+  return '';
+}
+function renderStatus() {
+  const result = resultText();
+  $('#game-title').textContent = review !== null ? '复盘中' : result ? '对局结束' : '对局进行中';
+  $('#game-status').textContent = review !== null ? `回看第 ${review} 步` : result || (isNetwork() && !connection ? '连接中断，正在重连…' :
+    isNetwork() && state?.status === 'waiting' ? '等待另一位玩家加入' :
+    isNetwork() && seat !== 'spectator' && state?.online && !state.online[seat === 'white' ? 'black' : 'white'] ? '对手暂时离线，等待重连' :
+    worker ? '电脑正在思考…' : `${game.turn() === 'w' ? '白方' : '黑方'}行棋${game.isCheck() ? ' · 将军' : ''}`);
+  const top = flipped ? 'w' : 'b', bottom = flipped ? 'b' : 'w';
+  for (const [pos, color] of [['top', top], ['bottom', bottom]]) {
+    const isHuman = mode === 'ai' ? color === human : isNetwork() ? color === (seat === 'white' ? 'w' : seat === 'black' ? 'b' : '') : false;
+    const label = mode === 'ai' ? (isHuman ? '你' : '电脑') : isNetwork() && isHuman ? '你' : (color === 'w' ? '白方' : '黑方');
+    $(`#${pos}-name`).textContent = label + (mode === 'ai' || isHuman ? ` · ${color === 'w' ? '白方' : '黑方'}` : '');
+    $(`#${pos}-avatar`).textContent = glyph[color].p;
+    $(`#${pos}-status`).textContent = result ? '对局结束' : game.turn() === color ? '行棋中' : '等待走棋';
+  }
+  const done = !!result || (isNetwork() && state?.status !== 'playing');
+  $('#undo').disabled = isNetwork() || !game.history().length || review !== null;
+  $('#draw').disabled = done || review !== null || (isNetwork() && seat === 'spectator') || mode === 'ai';
+  $('#resign').disabled = done || review !== null || (isNetwork() && seat === 'spectator');
+  $('#draw-request').classList.toggle('hidden', !(isNetwork() && state?.drawOffer && state.drawOffer !== seat && seat !== 'spectator'));
+  updateClocks();
+}
+function updateClocks() {
+  const now = Date.now() + serverOffset;
+  for (const [pos, color] of [['top', flipped ? 'b' : 'w'], ['bottom', flipped ? 'w' : 'b']]) {
+    const el = $(`#${pos}-clock`), side = color === 'w' ? 'white' : 'black';
+    el.classList.toggle('active', !!(isNetwork() && state?.status === 'playing' && game.turn() === color));
+    if (!isNetwork() || !state?.remaining) { el.textContent = ''; continue; }
+    let ms = state.remaining[side];
+    if (state.status === 'playing' && state.turnStarted !== null && game.turn() === color) ms -= now - state.turnStarted;
+    const sec = Math.ceil(Math.max(0, ms)/1000); el.textContent = `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;
+  }
+}
+setInterval(() => { if (active && isNetwork()) updateClocks(); }, 250);
+function renderMoves() {
+  const moves = game.history(), list = $('#move-list'); list.replaceChildren(); $('#move-count').textContent = `${moves.length} 步`;
+  if (!moves.length) { const p = document.createElement('p'); p.className = 'subtle'; p.textContent = '走棋记录将在这里显示。'; list.append(p); }
+  for (let i = 0; i < moves.length; i += 2) {
+    const row = document.createElement('div'); row.className = 'move-row';
+    const n = document.createElement('span'); n.className = 'move-number'; n.textContent = `${i/2+1}.`; row.append(n);
+    for (let j = i; j < Math.min(i+2,moves.length); j++) {
+      const b = document.createElement('button'); b.textContent = moves[j]; b.classList.toggle('current', review === j+1);
+      b.onclick = () => { review = j+1; resetSelection(); render(); }; row.append(b);
+    }
+    list.append(row);
+  }
+  list.scrollTop = list.scrollHeight;
+  $('#review-controls').classList.toggle('hidden', review === null);
+}
+function render(last) { if (!active) return; renderBoard(last); renderStatus(); renderMoves(); }
+$('#flip').onclick = () => { flipped = !flipped; render(); };
+$('#review-prev').onclick = () => { review = Math.max(0, (review ?? game.history().length)-1); render(); };
+$('#review-next').onclick = () => { review = Math.min(game.history().length, (review ?? 0)+1); render(); };
+$('#review-live').onclick = () => { review = null; render(); };
+$('#undo').onclick = () => {
+  if (isNetwork()) return; stopAI(); ended = ''; localOffer = ''; review = null; resetSelection();
+  game.undo(); if (mode === 'ai' && game.turn() !== human && game.history().length) game.undo();
+  render(); scheduleAI();
+};
+$('#draw').onclick = () => {
+  if (isNetwork()) { if (send({ type:'draw-offer' })) render(); }
+  else if (confirm('双方同意和棋吗？')) { ended = '双方同意和棋'; render(); }
+};
+$('#accept-draw').onclick = () => { if (send({ type:'draw-accept' })) render(); };
+$('#decline-draw').onclick = () => { if (send({ type:'draw-decline' })) render(); };
+$('#resign').onclick = () => {
+  if (!confirm('确定认输？')) return;
+  if (isNetwork()) { if (send({ type:'resign' })) render(); }
+  else { stopAI(); const side = mode === 'ai' ? human : game.turn(); ended = `${side === 'w' ? '白方' : '黑方'}认输`; render(); }
+};
+$('#copy-button').onclick = async () => {
+  const url = new URL(location.pathname, location.origin); url.searchParams.set('room', room); url.searchParams.set('mode', mode);
+  try { await navigator.clipboard.writeText(url.href); toast('邀请链接已复制'); } catch { toast(`房间码：${room}`); }
+};
+$('#leave').onclick = () => {
+  if (isNetwork() && state?.status === 'playing' && seat !== 'spectator' && !confirm('离开棋室？你可以使用此浏览器重新加入。')) return;
+  active = false; generation++; stopAI(); clearTimeout(retry); socket?.close(); socket = null; state = null;
+  $('#game').classList.add('hidden'); $('#lobby').classList.remove('hidden');
+  history.replaceState({}, '', location.pathname);
+};
+const params = new URL(location.href).searchParams, invited = (params.get('room') || '').toUpperCase();
+if (validRoom(invited)) { chooseMode(params.get('mode') === 'lan' ? 'lan' : 'cloud'); $('#room-input').value = invited; }
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}

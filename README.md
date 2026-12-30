@@ -1,5 +1,9 @@
 # 国际象棋（双人对战）
 
+## 跨平台网页、人机与局域网
+
+新版网页支持人机、双人同屏、Cloudflare 和局域网联机，适配电脑与手机浏览器。进入 `online` 后运行 `npm install`、`npm run dev`；局域网主机运行 `npm run lan`。部署及平台说明见 [online/README.md](online/README.md)。独立 Mac、Android 和 iOS 应用尚未打包。
+
 使用 C# 和 Windows Forms 编写，适合在 Visual Studio 2026 中打开和编译。
 
 ## 打开与运行
@@ -41,4 +45,4 @@ dotnet run --project ChessGame.csproj
 
 先按 [online/README.md](online/README.md) 部署 Cloudflare Worker。桌面程序点右上角“联机”，输入 Worker 地址，再创建房间或加入对方的六位房间码。创建者把 Worker 地址和房间码发给另一位玩家。
 
-联机模式通过 WebSocket 连接 Worker，并在重连时恢复本机保存的房间座位。当前 Worker 协议尚未提供棋钟、悔棋、认输或和棋请求，因此这些操作在联机局中不可用；离线双人局仍可使用棋钟与悔棋。
+桌面联机通过 WebSocket 连接 Worker，并在重连时恢复本机保存的房间座位。网页联机支持棋钟、认输和和棋请求；桌面联机界面暂未提供这些操作。联机不支持悔棋，离线双人局可使用棋钟与悔棋。

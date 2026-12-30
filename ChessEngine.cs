@@ -186,7 +186,20 @@ internal sealed class ChessEngine
                        (piece.Type == PieceType.Pawn && move.From.Column != move.To.Column);
         string pawnPrefix = piece.Type == PieceType.Pawn && capture ? ((char)('a' + move.From.Column)).ToString() : "";
         string promotion = move.Promotion == PieceType.None ? "" : $"={PieceLetter(move.Promotion)}";
-        return $"{symbol}{pawnPrefix}{(capture ? "x" : "")}{move.To}{promotion}";
+        string disambiguation = "";
+        if (piece.Type != PieceType.Pawn)
+        {
+            List<ChessMove> alternatives = GetLegalMoves().Where(m => m.To == move.To && m.From != move.From &&
+                GetPiece(m.From) == piece).ToList();
+            if (alternatives.Count > 0)
+            {
+                bool sameFile = alternatives.Any(m => m.From.Column == move.From.Column);
+                bool sameRank = alternatives.Any(m => m.From.Row == move.From.Row);
+                disambiguation = !sameFile ? ((char)('a' + move.From.Column)).ToString()
+                    : !sameRank ? (8 - move.From.Row).ToString() : move.From.ToString();
+            }
+        }
+        return $"{symbol}{disambiguation}{pawnPrefix}{(capture ? "x" : "")}{move.To}{promotion}";
     }
 
     private static string PieceLetter(PieceType type) => type switch
@@ -484,9 +497,21 @@ internal sealed class ChessEngine
         key.Append(SideToMove == Side.White ? 'w' : 'b');
         key.Append(_whiteKingSide ? 'K' : '-').Append(_whiteQueenSide ? 'Q' : '-');
         key.Append(_blackKingSide ? 'k' : '-').Append(_blackQueenSide ? 'q' : '-');
-        Square? legalEnPassant = _enPassantTarget.HasValue && GetLegalMoves().Any(m =>
-            _board[m.From.Row, m.From.Column].Type == PieceType.Pawn && m.To == _enPassantTarget)
-            ? _enPassantTarget : null;
+        Square? legalEnPassant = null;
+        if (_enPassantTarget is Square target)
+        {
+            int pawnRow = target.Row + (SideToMove == Side.White ? 1 : -1);
+            for (int dc = -1; dc <= 1; dc += 2)
+            {
+                Square from = new(pawnRow, target.Column + dc);
+                if (from.IsOnBoard && GetPiece(from) == new Piece(SideToMove, PieceType.Pawn) &&
+                    GetLegalMoves(from).Any(m => m.To == target))
+                {
+                    legalEnPassant = target;
+                    break;
+                }
+            }
+        }
         key.Append(legalEnPassant.HasValue ? legalEnPassant.Value.ToString() : "-");
         return key.ToString();
     }

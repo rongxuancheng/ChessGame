@@ -1,65 +1,72 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#17231f" />
-    <title>云端棋局 · 国际象棋</title>
-  </head>
-  <body>
-    <main class="app-shell">
-      <header class="topbar">
-        <a class="brand" href="/" aria-label="云端棋局首页"><span class="brand-mark">♞</span><span>云端棋局</span></a>
-        <span class="top-note">实时联机 · 免费部署</span>
-      </header>
-
-      <section id="lobby" class="lobby panel">
-        <div class="intro">
-          <span class="eyebrow">ONLINE CHESS</span>
-          <h1>把棋盘带到<br /><em>两个人之间。</em></h1>
-          <p>创建一间私人棋室，把房间码分享给对手。棋步由服务端核验并实时同步。</p>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#101b22" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <title>棋境 · Chess Studio</title>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">♞</span><span>棋境 <small>CHESS STUDIO</small></span></div>
+      <button id="motion-toggle" class="quiet" aria-pressed="true">✦ 动效开启</button>
+    </header>
+    <section id="lobby" class="lobby">
+      <div class="hero">
+        <div class="hero-copy"><span class="eyebrow"><i></i> CHESS STUDIO</span>
+          <h1>每一步，<br /><em>都有新局面。</em></h1>
+          <p>选择对局方式，在同一张棋盘上思考、切磋与练习。</p>
         </div>
-        <div class="join-card">
-          <div class="tabs" role="tablist">
-            <button class="tab active" data-tab="create" role="tab">创建棋室</button>
-            <button class="tab" data-tab="join" role="tab">加入棋室</button>
-          </div>
-          <div id="create-pane" class="tab-pane">
-            <label for="create-name">你的昵称</label>
-            <input id="create-name" maxlength="18" placeholder="例如：Knight" value="白方" />
-            <button id="create-button" class="primary full">创建新棋室 <span>↗</span></button>
-            <small>系统会随机生成 6 位房间码</small>
-          </div>
-          <div id="join-pane" class="tab-pane hidden">
-            <label for="room-input">房间码</label>
-            <input id="room-input" maxlength="6" placeholder="输入 6 位房间码" autocomplete="off" />
-            <label for="join-name">你的昵称</label>
-            <input id="join-name" maxlength="18" placeholder="例如：Rook" value="黑方" />
-            <button id="join-button" class="primary full">加入棋室 <span>↗</span></button>
-            <small id="lobby-error" class="error"></small>
-          </div>
+        <div class="hero-art" aria-hidden="true"><div id="mini-board"></div><span class="art-knight">♞</span><span class="art-label">POSITION / 01</span></div>
+      </div>
+      <div class="section-heading"><div><span class="eyebrow">GAME MODES</span><h2>选择对局</h2></div><span class="subtle">随时开始</span></div>
+      <div class="mode-grid" id="mode-grid">
+        <button class="mode active" data-mode="ai" aria-pressed="true"><span class="mode-icon">♞</span><strong>人机对战</strong><small>与电脑练习</small></button>
+        <button class="mode" data-mode="local" aria-pressed="false"><span class="mode-icon">♙</span><strong>双人同屏</strong><small>轮流走棋</small></button>
+        <button class="mode" data-mode="cloud" aria-pressed="false"><span class="mode-icon">☁</span><strong>云端联机</strong><small>跨网络对战</small></button>
+        <button class="mode" data-mode="lan" aria-pressed="false"><span class="mode-icon">⌘</span><strong>局域网</strong><small>同一网络对战</small></button>
+      </div>
+      <div class="setup panel" id="setup">
+        <div id="local-settings" class="settings-row">
+          <label id="level-wrap">电脑难度<select id="level"><option value="easy">简单</option><option value="medium" selected>中等</option><option value="hard">困难</option></select></label>
+          <label id="side-wrap">执棋颜色<select id="side"><option value="w">白方</option><option value="b">黑方</option><option value="random">随机</option></select></label>
+          <button id="start-local" class="primary">开始对局 <span>↗</span></button>
         </div>
-      </section>
-
-      <section id="game" class="game-layout hidden">
-        <div class="board-column">
-          <div class="player-strip opponent"><span class="avatar">♟</span><div><strong id="opponent-name">等待对手</strong><small id="opponent-state">分享房间码邀请对手</small></div><span id="opponent-turn" class="turn-dot"></span></div>
-          <div class="board-frame"><div id="board" class="board" role="grid" aria-label="国际象棋棋盘"></div></div>
-          <div class="player-strip self"><span class="avatar">♙</span><div><strong id="self-name">玩家</strong><small id="self-state">正在连接</small></div><span id="self-turn" class="turn-dot"></span></div>
+        <div id="network-settings" class="hidden">
+          <p id="network-hint" class="subtle"></p>
+          <div class="settings-row"><label>房间码（加入时填写）<input id="room-input" maxlength="6" placeholder="例如 ABC234" autocomplete="off" /></label>
+          <button id="create-room" class="primary">创建棋室 ↗</button><button id="join-room" class="secondary">加入棋室</button></div>
+          <p id="form-error" class="error" role="alert"></p>
         </div>
-        <aside class="sidebar panel">
-          <div class="room-heading"><div><span class="eyebrow">ROOM CODE</span><div class="room-code" id="room-code">------</div></div><button id="copy-button" class="icon-button" title="复制邀请链接" aria-label="复制邀请链接">▢</button></div>
-          <div class="invite-note" id="invite-note">把房间码或邀请链接发给对手</div>
-          <div class="status-card"><span id="status-indicator" class="status-indicator"></span><div><strong id="game-status">等待对手加入</strong><small id="turn-status">白方先行</small></div></div>
-          <div class="moves-heading"><span>对局记录</span><span id="move-count">0 步</span></div>
-          <div id="move-list" class="move-list"><div class="empty-moves">棋局开始后，走棋记录会显示在这里。</div></div>
-          <div class="sidebar-actions"><button id="flip-button" class="secondary">翻转棋盘</button><button id="leave-button" class="secondary">离开棋室</button></div>
-          <p class="privacy-note">房间码是临时邀请凭据，请只分享给你想邀请的人。</p>
-        </aside>
-      </section>
-      <div id="toast" class="toast" role="status"></div>
-      <footer>Cloudflare Workers · Durable Objects <span>·</span> 棋步由服务端验证</footer>
-    </main>
-    <script type="module" src="/src/main.js"></script>
-  </body>
+      </div>
+    </section>
+    <section id="game" class="game-layout hidden">
+      <div class="board-column">
+        <div class="player-strip"><span class="avatar" id="top-avatar">♟</span><div><strong id="top-name">黑方</strong><small id="top-status">等待走棋</small></div><span class="clock" id="top-clock"></span></div>
+        <div class="board-frame"><div id="board" class="board" role="grid" aria-label="国际象棋棋盘"></div></div>
+        <div class="player-strip"><span class="avatar light-avatar" id="bottom-avatar">♙</span><div><strong id="bottom-name">白方</strong><small id="bottom-status">行棋中</small></div><span class="clock" id="bottom-clock"></span></div>
+      </div>
+      <aside class="panel sidebar">
+        <span class="eyebrow" id="game-mode">GAME</span><h2 id="game-title">对局进行中</h2>
+        <div id="room-card" class="room-card hidden"><span>房间码 <b id="room-code"></b></span><button id="copy-button" class="quiet">复制邀请</button></div>
+        <div class="status-card"><i></i><span id="game-status" role="status"></span></div>
+        <div id="draw-request" class="hidden"><p>对手请求和棋</p><button id="accept-draw" class="secondary">同意</button> <button id="decline-draw" class="secondary">拒绝</button></div>
+        <div class="moves-heading"><strong>对局记录</strong><span id="move-count">0 步</span></div>
+        <div id="move-list" class="move-list"></div>
+        <div id="review-controls" class="review-controls hidden"><button id="review-prev" class="secondary">‹</button><button id="review-live" class="secondary">回到当前</button><button id="review-next" class="secondary">›</button></div>
+        <div class="actions"><button id="flip" class="secondary">翻转棋盘</button><button id="undo" class="secondary">悔棋</button><button id="draw" class="secondary">提和</button><button id="resign" class="secondary">认输</button></div>
+        <button id="leave" class="primary full">返回主菜单</button>
+      </aside>
+    </section>
+    <footer>棋境 <span>·</span> 国际象棋工作室</footer>
+  </main>
+  <dialog id="promotion"><h3>选择升变棋子</h3><div class="promotion-options"></div></dialog>
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
 </html>

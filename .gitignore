@@ -6,3 +6,13 @@ node_modules/
 web/
 .wrangler/
 build-diagnostic.log
+native/www/
+native/android/.gradle/
+native/android/local.properties
+native/android/**/build/
+downloads/native/
+.pages-deploy/
+release-build/
+downloads/*.apk
+downloads/*.tar.gz
+downloads/*-unsigned.zip

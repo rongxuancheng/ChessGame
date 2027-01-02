@@ -36,7 +36,7 @@ npm run deploy
 
 - Windows、Mac、Android、iPhone/iPad：使用现代浏览器打开部署地址。
 - HTTPS 站点支持浏览器提供的安装到主屏幕或桌面功能。首次在线加载完成后，可离线使用人机和同屏模式；联机仍需访问对应主机。
-- 现有 Windows WinForms 程序仍在仓库根目录。Mac、Android 和 iOS 的独立原生安装包及应用商店发布尚未制作。
+- 现有 Windows WinForms 程序仍在仓库根目录。桌面和移动应用工程见 `native/README.md`，应用商店发行需单独签名。
 
 ## 对局与同步
 

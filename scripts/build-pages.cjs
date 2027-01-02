@@ -1,0 +1,15 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const dest = path.join(root, '.pages-deploy');
+const server = new URL(process.argv[2] || '');
+if (server.protocol !== 'https:') throw Error('Expected HTTPS worker URL');
+fs.rmSync(dest, { recursive: true, force: true });
+fs.cpSync(path.join(root, 'web'), dest, { recursive: true });
+const index = path.join(dest, 'index.html');
+let html = fs.readFileSync(index, 'utf8');
+html = html.replace('<head>', `<head><script>window.CHESS_PAGES_SERVER=${JSON.stringify(server.origin)};</script>`);
+html = html.replace('</header>', '<a class="quiet" href="/downloads.html">下载客户端</a></header>');
+fs.writeFileSync(index, html);
+fs.copyFileSync(path.join(root, 'pages/downloads.html'), path.join(dest, 'downloads.html'));
+fs.copyFileSync(path.join(root, '_headers'), path.join(dest, '_headers'));

@@ -1,0 +1,64 @@
+name: Native builds
+on:
+  workflow_dispatch:
+  push:
+    tags: ['native-v*']
+
+jobs:
+  desktop:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            target: mac
+          - os: ubuntu-latest
+            target: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: online
+      - run: npm ci
+        working-directory: native
+      - run: npm run build:${{ matrix.target }}
+        working-directory: native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chess-studio-${{ matrix.target }}
+          path: |
+            downloads/native/*.zip
+            downloads/native/*.AppImage
+            downloads/native/*.tar.gz
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: online
+      - run: npm ci
+        working-directory: native
+      - run: npm run web
+        working-directory: native
+      - run: npx cap sync ios
+        working-directory: native
+      - run: xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphonesimulator -derivedDataPath ios-build CODE_SIGNING_ALLOWED=NO build
+        working-directory: native
+      - run: xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -derivedDataPath ios-build CODE_SIGNING_ALLOWED=NO build
+        working-directory: native
+      - run: ditto -c -k --sequesterRsrc --keepParent ios-build/Build/Products/Release-iphoneos/App.app ios-device-unsigned.zip
+        working-directory: native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chess-studio-ios-simulator
+          path: native/ios-build/Build/Products/Release-iphonesimulator/App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chess-studio-ios-device-unsigned
+          path: native/ios-device-unsigned.zip

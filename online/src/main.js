@@ -1,8 +1,24 @@
 import { Chess } from 'chess.js';
 import { replay } from './room.mjs';
+import { calculateMove } from './ai-engine.js';
 import './style.css';
 
 const $ = s => document.querySelector(s);
+const nativeShell = window.CHESS_NATIVE === true || location.protocol === 'capacitor:' || location.hostname === 'localhost' && location.port === '';
+if (nativeShell) {
+  $('#server-wrap').classList.remove('hidden');
+  $('#server-url').value = localStorage.getItem('studio-server') || '';
+}
+function serverOrigin() {
+  if (window.CHESS_PAGES_SERVER && mode === 'cloud') return window.CHESS_PAGES_SERVER;
+  if (!nativeShell) return location.origin;
+  try {
+    const url = new URL($('#server-url').value.trim());
+    if (!['https:', 'http:'].includes(url.protocol)) return null;
+    localStorage.setItem('studio-server', url.origin);
+    return url.origin;
+  } catch { return null; }
+}
 const glyph = { w: { k:'♔', q:'♕', r:'♖', b:'♗', n:'♘', p:'♙' }, b: { k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟' } };
 const names = { ai:'人机对战', local:'双人同屏', cloud:'云端联机', lan:'局域网' };
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -72,15 +88,17 @@ $('#join-room').onclick = () => {
 };
 let initialIntent = '';
 function connect(code, intent) {
+  if (!serverOrigin()) { $('#form-error').textContent = '请先填写完整的服务器地址。'; return; }
   stopAI(); resetTransient(); room = code; state = null; game = new Chess(); seat = 'spectator'; connection = false;
   initialIntent = intent; flipped = false; generation++; showGame(); openSocket(generation);
 }
 function openSocket(id) {
   if (!active || id !== generation) return;
-  const url = new URL('/ws', location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const origin = serverOrigin();
+  const url = new URL('/ws', origin); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.searchParams.set('room', room);
   if (initialIntent) url.searchParams.set('intent', initialIntent);
-  const key = `studio-seat:${location.origin}:${room}`;
+  const key = `studio-seat:${origin}:${room}`;
   const token = sessionStorage.getItem(key); if (token) url.searchParams.set('token', token);
   const current = socket = new WebSocket(url);
   current.onopen = () => { if (id === generation) { connection = true; render(); } };
@@ -123,17 +141,30 @@ function stopAI() { if (worker) { worker.terminate(); worker = null; } }
 function scheduleAI() {
   stopAI();
   if (!active || mode !== 'ai' || ended || game.isGameOver() || game.turn() === human) return;
-  const current = worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
-  current.onmessage = ({ data }) => {
+  const input = { moves: coordinates(), level };
+  function finish(current, data) {
     if (worker !== current) return;
     stopAI();
     if (data && active && mode === 'ai' && !ended && game.turn() !== human) {
       try { const m = game.move(data); resetSelection(); render(m.from + m.to + (m.promotion || '')); }
       catch { toast('电脑走棋失败，请重新开始'); }
     }
-  };
-  current.onerror = () => { if (worker === current) { stopAI(); toast('电脑计算失败，请重新开始'); render(); } };
-  current.postMessage({ moves: coordinates(), level }); renderStatus();
+  }
+  function fallback() {
+    stopAI();
+    const timer = setTimeout(() => {
+      try { finish(local, calculateMove(input)); }
+      catch { stopAI(); toast('电脑计算失败，请重新开始'); render(); }
+    }, 0);
+    const local = worker = { terminate: () => clearTimeout(timer) };
+  }
+  try {
+    const current = worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
+    current.onmessage = ({ data }) => finish(current, data);
+    current.onerror = () => { if (worker === current) fallback(); };
+    current.postMessage(input);
+  } catch { fallback(); }
+  renderStatus();
 }
 function coordinates() { return game.history({ verbose: true }).map(m => m.from + m.to + (m.promotion || '')); }
 function resetSelection() { selected = ''; legal = []; }
@@ -287,7 +318,7 @@ $('#resign').onclick = () => {
   else { stopAI(); const side = mode === 'ai' ? human : game.turn(); ended = `${side === 'w' ? '白方' : '黑方'}认输`; render(); }
 };
 $('#copy-button').onclick = async () => {
-  const url = new URL(location.pathname, location.origin); url.searchParams.set('room', room); url.searchParams.set('mode', mode);
+  const url = new URL('/', serverOrigin() || location.origin); url.searchParams.set('room', room); url.searchParams.set('mode', mode);
   try { await navigator.clipboard.writeText(url.href); toast('邀请链接已复制'); } catch { toast(`房间码：${room}`); }
 };
 $('#leave').onclick = () => {

@@ -2,7 +2,7 @@
 
 ## 跨平台网页、人机与局域网
 
-新版网页支持人机、双人同屏、Cloudflare 和局域网联机，适配电脑与手机浏览器。进入 `online` 后运行 `npm install`、`npm run dev`；局域网主机运行 `npm run lan`。部署及平台说明见 [online/README.md](online/README.md)。独立 Mac、Android 和 iOS 应用尚未打包。
+新版网页支持人机、双人同屏、Cloudflare 和局域网联机，适配电脑与手机浏览器。进入 `online` 后运行 `npm install`、`npm run dev`；局域网主机运行 `npm run lan`。部署说明见 [online/README.md](online/README.md)。Mac、Linux、Android 和 iOS 工程及构建说明见 [native/README.md](native/README.md)。
 
 使用 C# 和 Windows Forms 编写，适合在 Visual Studio 2026 中打开和编译。
 

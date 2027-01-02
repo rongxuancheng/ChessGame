@@ -1,4 +1,13 @@
-# ChessGame v1.1.0
+# ChessGame v1.2.0
+
+## 跨平台发布
+
+- 新增 macOS ARM64、Intel ZIP，Linux x64 tar.gz 与 Android APK。
+- Mac 包尚未签名；Android 为调试签名版。iOS 提供 Xcode 工程，设备安装需要 Apple 签名。
+- Cloudflare Pages 提供在线棋盘与客户端下载页。
+- 移动端人机计算支持 Web Worker 不可用时的本地回退。
+
+## v1.1.0
 
 ## 新增
 

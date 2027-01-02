@@ -1,0 +1,49 @@
+{
+  "name": "chess-studio-native",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Chess Studio cross-platform game",
+  "author": "Chess Studio",
+  "main": "desktop.cjs",
+  "scripts": {
+    "web": "npm --prefix ../online run build && node prepare-web.cjs",
+    "mobile:sync": "npm run web && cap sync",
+    "desktop": "npm run web && electron .",
+    "build:mac": "npm run web && electron-builder --mac",
+    "build:linux": "npm run web && electron-builder --linux"
+  },
+  "build": {
+    "appId": "com.chessstudio.game",
+    "productName": "Chess Studio",
+    "directories": {
+      "output": "../downloads/native"
+    },
+    "files": [
+      "desktop.cjs",
+      "www/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "zip"
+      ],
+      "category": "public.app-category.board-games"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "Game"
+    }
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/cli": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
+    "@capacitor/ios": "^8.7.2",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "yazl": "^3.3.1"
+  }
+}
